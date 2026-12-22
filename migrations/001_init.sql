@@ -1,0 +1,26 @@
+CREATE TABLE IF NOT EXISTS snapshots (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  payload TEXT NOT NULL,
+  received_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,
+  payload TEXT NOT NULL,
+  sort_ts BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS equity (
+  at BIGINT PRIMARY KEY,
+  daily_pnl DOUBLE PRECISION,
+  total_exposure_usd DOUBLE PRECISION,
+  equity_usd DOUBLE PRECISION
+);
+
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS jobs_sort_ts_idx ON jobs (sort_ts DESC);

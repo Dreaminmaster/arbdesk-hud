@@ -1,0 +1,136 @@
+{
+  "at": "2026-12-22T13:00:11.503Z",
+  "mode": "live",
+  "running": true,
+  "ready": true,
+  "routeCount": 0,
+  "positionsCount": 1,
+  "jobsCount": 2,
+  "risk": {
+    "totalExposureUsd": 17.478,
+    "venueExposureUsd": {
+      "okx": 17.478
+    },
+    "dailyRealizedPnl": 0,
+    "dailyUnrealizedPnl": 0,
+    "dailyPnl": 0,
+    "breaker": null,
+    "latency": {
+      "count": 5,
+      "latest": 337,
+      "p50": 336,
+      "p95": 337,
+      "max": 367
+    },
+    "rateLimits": {},
+    "reconciliation": {
+      "ok": true,
+      "at": 1797944022294,
+      "mismatches": [],
+      "errors": {}
+    }
+  },
+  "topRoutes": [],
+  "recentJobs": [
+    {
+      "id": "21415804-5b93-4cb5-9cb2-521a8bc96998",
+      "state": "opened",
+      "type": "funding",
+      "route": "VVV/USDT",
+      "note": "全部成交"
+    },
+    {
+      "id": "ab5d9625-495d-4a0b-b720-f64aa64dba7d",
+      "state": "trimmed",
+      "type": "funding",
+      "route": "VVV/USDT",
+      "net": -0.010210649999999,
+      "note": "已反向处理单边成交"
+    }
+  ],
+  "positions": [
+    {
+      "id": "21415804-5b93-4cb5-9cb2-521a8bc96998",
+      "parent": "21415804-5b93-4cb5-9cb2-521a8bc96998",
+      "scope": "live",
+      "key": "funding|okx|VVV/USDT|buy>okx|VVV/USDT:USDT|sell",
+      "state": "open",
+      "type": "funding",
+      "route": "VVV/USDT",
+      "quote": "USDT",
+      "opened": 1797944057203,
+      "until": 1798548857202,
+      "exitBps": 2,
+      "entryBuy": 29.13,
+      "entrySell": 29.083,
+      "entryFees": 0.026202900000002,
+      "feesEstimated": false,
+      "qty": 0.6,
+      "legs": [
+        {
+          "id": "okx|VVV/USDT",
+          "venue": "okx",
+          "symbol": "VVV/USDT",
+          "base": "VVV",
+          "quote": "USDT",
+          "kind": "spot",
+          "side": "buy",
+          "qty": 0.6,
+          "amount": 0.6,
+          "unit": 1,
+          "step": 0.0001,
+          "fee": 0.001,
+          "feeSource": "账户",
+          "feeSide": "unknown",
+          "feeCost": 0.017478,
+          "slippage": 0.0034956,
+          "price": 29.13,
+          "limitCost": 17.478,
+          "depthQty": 36.9908,
+          "vwap": 29.13,
+          "cost": 17.478,
+          "count": 1,
+          "worst": 29.13,
+          "reduceOnly": false,
+          "trading": true,
+          "at": 1797944057005
+        },
+        {
+          "id": "okx|VVV/USDT:USDT",
+          "venue": "okx",
+          "symbol": "VVV/USDT:USDT",
+          "base": "VVV",
+          "quote": "USDT",
+          "kind": "swap",
+          "side": "sell",
+          "qty": 0.6,
+          "amount": 6,
+          "unit": 0.1,
+          "step": 0.1,
+          "fee": 0.0005,
+          "feeSource": "账户",
+          "feeSide": "unknown",
+          "feeCost": 0.0087249,
+          "slippage": 0.00348996,
+          "price": 29.078,
+          "limitCost": 17.4468,
+          "depthQty": 1.9,
+          "vwap": 29.083,
+          "cost": 17.4498,
+          "count": 1,
+          "worst": 29.083,
+          "reduceOnly": false,
+          "trading": true,
+          "at": 1797944057105
+        }
+      ],
+      "accounts": {
+        "okx": "ef79055fb924edc005bd2204"
+      },
+      "expectedFunding": 0.13260312595280146,
+      "baseCharge": 0.0006,
+      "updated": 1797944057825,
+      "signal": null
+    }
+  ]
+}
