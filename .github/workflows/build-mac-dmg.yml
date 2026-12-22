@@ -6,13 +6,13 @@ on:
       runner:
         description: GitHub-hosted macOS runner label
         required: false
-        default: macos-26
+        default: macos-26-intel
         type: choice
         options:
+          - macos-26-intel
           - macos-26
           - macos-15
           - macos-latest
-          - macos-26-intel
           - macos-15-intel
   push:
     branches:
@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
