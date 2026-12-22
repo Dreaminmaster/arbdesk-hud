@@ -2,7 +2,16 @@ import crypto from "node:crypto";
 
 export const JOB_KEEP = 300;
 export const EQUITY_KEEP = 1000;
-export const LIVE_STALE_MS = 90_000;
+const DEFAULT_LIVE_STALE_MS = 20 * 60 * 1000;
+
+function readLiveStaleMs() {
+  const raw = process.env.LIVE_STALE_MS;
+  if (raw == null || String(raw).trim() === "") return DEFAULT_LIVE_STALE_MS;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_LIVE_STALE_MS;
+}
+
+export const LIVE_STALE_MS = readLiveStaleMs();
 
 export function nowMs() {
   return Date.now();

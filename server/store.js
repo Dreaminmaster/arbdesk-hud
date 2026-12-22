@@ -287,24 +287,34 @@ function alternateBlobAccess(error, current) {
   return null;
 }
 
-async function streamToText(stream) {
+function cloneBlobState(state) {
+  return clone(state) || emptyBlobState();
+}
+
+async function consumeStreamTextOnce(stream) {
   if (!stream) return "";
-  if (typeof stream.getReader === "function") {
-    return await new Response(stream).text();
+  // Consume the ReadableStream exactly once. Never reuse a Response or stream.
+  return await new Response(stream).text();
+}
+
+async function cancelStream(stream) {
+  if (!stream || typeof stream.cancel !== "function") return;
+  try {
+    await stream.cancel();
+  } catch {
+    /* already closed or locked */
   }
-  const chunks = [];
-  for await (const chunk of stream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 class BlobStore {
-  constructor() {
+  constructor(blobModule = null) {
     this.kind = "blob";
+    this.blobModule = blobModule;
     this.access = process.env.BLOB_ACCESS || "public";
     if (this.access !== "private" && this.access !== "public") this.access = "public";
     this.queue = Promise.resolve();
+    this.lastState = null;
+    this.readInflight = null;
   }
 
   enqueue(task) {
@@ -333,50 +343,103 @@ class BlobStore {
   }
 
   async loadBlobModule() {
+    if (this.blobModule) return this.blobModule;
     return import("@vercel/blob");
   }
 
-  async readState() {
+  parseBlobState(payload) {
+    if (!payload) return emptyBlobState();
+    const parsed = JSON.parse(payload);
+    return {
+      snapshot: parsed?.snapshot || null,
+      jobs: Array.isArray(parsed?.jobs) ? parsed.jobs : [],
+      equity: Array.isArray(parsed?.equity) ? parsed.equity : [],
+      lastIngestAt: parsed?.lastIngestAt ?? null,
+    };
+  }
+
+  async readBlobText(blob, access) {
+    if (typeof blob.get === "function") {
+      const result = await blob.get(BLOB_PATH, this.blobOptions({ access, useCache: false }));
+      if (!result) return null;
+      if (result.statusCode === 304) {
+        return this.lastState ? JSON.stringify(this.lastState) : null;
+      }
+      if (result.statusCode && result.statusCode !== 200) {
+        await cancelStream(result.stream);
+        return null;
+      }
+      return await consumeStreamTextOnce(result.stream);
+    }
+
+    const meta = await blob.head(BLOB_PATH, this.blobOptions());
+    const headers = { Accept: "application/json" };
+    if (access === "private") {
+      headers.Authorization = `Bearer ${blobToken()}`;
+    }
+    const url = new URL(meta.url);
+    url.searchParams.set("t", String(Date.now()));
+    const response = await fetch(url, { cache: "no-store", headers });
+    if (response.status === 404) return null;
+    if (!response.ok) {
+      throw new Error(`blob read failed: ${response.status}`);
+    }
+    return await response.text();
+  }
+
+  async loadStateFromBlob() {
     const blob = await this.loadBlobModule();
     try {
-      const payload = await this.withAccessRetry(async (access) => {
-        if (typeof blob.get === "function") {
-          const result = await blob.get(BLOB_PATH, this.blobOptions({ access, useCache: false }));
-          if (!result) return null;
-          if (result.statusCode && result.statusCode !== 200) return null;
-          if (access === "public" && result.blob?.url) {
-            const freshUrl = new URL(result.blob.url);
-            freshUrl.searchParams.set("t", String(Date.now()));
-            const fresh = await fetch(freshUrl, { cache: "no-store" });
-            if (fresh.ok) return await fresh.text();
-          }
-          return await streamToText(result.stream);
-        }
-        const meta = await blob.head(BLOB_PATH, this.blobOptions());
-        const headers = { Accept: "application/json" };
-        if (access === "private") {
-          headers.Authorization = `Bearer ${blobToken()}`;
-        }
-        const url = new URL(meta.url);
-        url.searchParams.set("t", String(Date.now()));
-        const response = await fetch(url, { cache: "no-store", headers });
-        if (response.status === 404) return null;
-        if (!response.ok) {
-          throw new Error(`blob read failed: ${response.status}`);
-        }
-        return await response.text();
-      });
-      if (!payload) return emptyBlobState();
-      const parsed = JSON.parse(payload);
-      return {
-        snapshot: parsed?.snapshot || null,
-        jobs: Array.isArray(parsed?.jobs) ? parsed.jobs : [],
-        equity: Array.isArray(parsed?.equity) ? parsed.equity : [],
-        lastIngestAt: parsed?.lastIngestAt ?? null,
-      };
+      const payload = await this.withAccessRetry((access) => this.readBlobText(blob, access));
+      return this.parseBlobState(payload);
     } catch (error) {
       if (isBlobNotFound(error)) return emptyBlobState();
       throw error;
+    }
+  }
+
+  rememberState(state) {
+    this.lastState = cloneBlobState(state);
+    return cloneBlobState(this.lastState);
+  }
+
+  fallbackState(error) {
+    if (this.lastState) return cloneBlobState(this.lastState);
+    throw error;
+  }
+
+  async readState() {
+    if (!this.readInflight) {
+      let pending;
+      pending = Promise.resolve()
+        .then(() => this.loadStateFromBlob())
+        .then((state) => this.rememberState(state))
+        .catch((error) => this.fallbackState(error))
+        .finally(() => {
+          if (this.readInflight === pending) this.readInflight = null;
+        });
+      this.readInflight = pending;
+    }
+
+    try {
+      return cloneBlobState(await this.readInflight);
+    } catch (error) {
+      return this.fallbackState(error);
+    }
+  }
+
+  async readStateForWrite() {
+    if (this.readInflight) {
+      try {
+        await this.readInflight;
+      } catch {
+        /* write path does its own fresh read */
+      }
+    }
+    try {
+      return this.rememberState(await this.loadStateFromBlob());
+    } catch (error) {
+      return this.fallbackState(error);
     }
   }
 
@@ -402,10 +465,11 @@ class BlobStore {
       const message = String(error?.message || error || "").toLowerCase();
       if (message.includes("cache") || message.includes("maxage") || message.includes("1 minute") || message.includes("60")) {
         await this.withAccessRetry((access) => putOnce(access, 60));
-        return;
+      } else {
+        throw error;
       }
-      throw error;
     }
+    this.rememberState(state);
   }
 
   normalizeJobs(jobs) {
@@ -417,19 +481,17 @@ class BlobStore {
   }
 
   async getSnapshot() {
-    return this.enqueue(async () => {
-      const state = await this.readState();
-      if (!state.snapshot) return null;
-      return {
-        payload: state.snapshot.payload,
-        receivedAt: Number(state.snapshot.receivedAt),
-      };
-    });
+    const state = await this.readState();
+    if (!state.snapshot) return null;
+    return {
+      payload: state.snapshot.payload,
+      receivedAt: Number(state.snapshot.receivedAt),
+    };
   }
 
   async saveSnapshot(payload, receivedAt) {
     return this.enqueue(async () => {
-      const state = await this.readState();
+      const state = await this.readStateForWrite();
       state.snapshot = { payload, receivedAt };
       state.lastIngestAt = receivedAt;
       await this.writeState(state);
@@ -437,16 +499,14 @@ class BlobStore {
   }
 
   async getJob(id) {
-    return this.enqueue(async () => {
-      const state = await this.readState();
-      const row = state.jobs.find((job) => String(job.id) === String(id));
-      return row ? row.payload : null;
-    });
+    const state = await this.readState();
+    const row = state.jobs.find((job) => String(job.id) === String(id));
+    return row ? row.payload : null;
   }
 
   async upsertJob(job, sortTs, updatedAt) {
     return this.enqueue(async () => {
-      const state = await this.readState();
+      const state = await this.readStateForWrite();
       const next = {
         id: String(job.id),
         payload: job,
@@ -462,17 +522,15 @@ class BlobStore {
   }
 
   async listJobs(limit = JOB_KEEP) {
-    return this.enqueue(async () => {
-      const state = await this.readState();
-      return this.normalizeJobs(state.jobs)
-        .slice(0, Math.min(limit, BLOB_JOB_KEEP))
-        .map((row) => row.payload);
-    });
+    const state = await this.readState();
+    return this.normalizeJobs(state.jobs)
+      .slice(0, Math.min(limit, BLOB_JOB_KEEP))
+      .map((row) => row.payload);
   }
 
   async trimJobs(keep = JOB_KEEP) {
     return this.enqueue(async () => {
-      const state = await this.readState();
+      const state = await this.readStateForWrite();
       state.jobs = this.normalizeJobs(state.jobs).slice(0, Math.min(keep, BLOB_JOB_KEEP));
       await this.writeState(state);
     });
@@ -480,7 +538,7 @@ class BlobStore {
 
   async upsertEquity(point) {
     return this.enqueue(async () => {
-      const state = await this.readState();
+      const state = await this.readStateForWrite();
       const next = {
         at: point.at,
         dailyPnl: point.dailyPnl,
@@ -496,27 +554,27 @@ class BlobStore {
   }
 
   async listEquity(limit = EQUITY_KEEP) {
-    return this.enqueue(async () => {
-      const state = await this.readState();
-      return this.normalizeEquity(state.equity)
-        .slice(-Math.min(limit, BLOB_EQUITY_KEEP))
-        .map((row) => ({
-          at: Number(row.at),
-          dailyPnl: Number(row.dailyPnl),
-          totalExposureUsd: Number(row.totalExposureUsd),
-          equityUsd: Number(row.equityUsd),
-        }));
-    });
+    const state = await this.readState();
+    return this.normalizeEquity(state.equity)
+      .slice(-Math.min(limit, BLOB_EQUITY_KEEP))
+      .map((row) => ({
+        at: Number(row.at),
+        dailyPnl: Number(row.dailyPnl),
+        totalExposureUsd: Number(row.totalExposureUsd),
+        equityUsd: Number(row.equityUsd),
+      }));
   }
 
   async trimEquity(keep = EQUITY_KEEP) {
     return this.enqueue(async () => {
-      const state = await this.readState();
+      const state = await this.readStateForWrite();
       state.equity = this.normalizeEquity(state.equity).slice(-Math.min(keep, BLOB_EQUITY_KEEP));
       await this.writeState(state);
     });
   }
 }
+
+export { BlobStore };
 
 export async function createStore() {
   if (process.env.DATABASE_URL) {

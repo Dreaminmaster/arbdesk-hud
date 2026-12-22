@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node server/index.js",
     "dev": "node server/index.js",
-    "test": "node scripts/smoke.js"
+    "test": "node scripts/blob-concurrency.js && node scripts/smoke.js"
   },
   "dependencies": {
     "@vercel/blob": "^2.0.0",
