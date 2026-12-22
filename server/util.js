@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 
 export const JOB_KEEP = 300;
 export const EQUITY_KEEP = 1000;
-export const LIVE_STALE_MS = 25_000;
+export const LIVE_STALE_MS = 90_000;
 
 export function nowMs() {
   return Date.now();
