@@ -6,12 +6,14 @@ on:
       runner:
         description: GitHub-hosted macOS runner label
         required: false
-        default: macos-14
+        default: macos-26
         type: choice
         options:
-          - macos-14
+          - macos-26
           - macos-15
           - macos-latest
+          - macos-26-intel
+          - macos-15-intel
   push:
     branches:
       - main
@@ -24,15 +26,13 @@ permissions:
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-14' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Verify Apple Silicon runner
-        run: |
-          uname -a
-          test "$(uname -m)" = "arm64"
+      - name: Log runner architecture
+        run: uname -a
 
       - name: Setup Node
         uses: actions/setup-node@v4
