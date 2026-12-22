@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import pg from "pg";
 import { EQUITY_KEEP, JOB_KEEP, clone, deriveEquityUsd, jobSortTs, mergeJob, nowMs, toMs } from "./util.js";
+
+const BLOB_PATH = "arbdesk-hud/state.json";
+const BLOB_JOB_KEEP = 200;
+const BLOB_EQUITY_KEEP = 500;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS snapshots (
@@ -45,7 +48,7 @@ function resolveSqlitePath() {
 }
 
 class SqliteStore {
-  constructor() {
+  constructor(DatabaseSync) {
     this.kind = "sqlite";
     this.db = new DatabaseSync(resolveSqlitePath());
     this.db.exec("PRAGMA journal_mode = WAL;");
@@ -229,13 +232,303 @@ class PostgresStore {
   }
 }
 
+function emptyBlobState() {
+  return {
+    snapshot: null,
+    jobs: [],
+    equity: [],
+    lastIngestAt: null,
+  };
+}
+
+function blobToken() {
+  return String(process.env.BLOB_READ_WRITE_TOKEN || "").trim();
+}
+
+function isBlobNotFound(error) {
+  const name = String(error?.name || "");
+  const message = String(error?.message || error || "");
+  return name === "BlobNotFoundError" || /not found/i.test(message) || error?.status === 404 || error?.statusCode === 404;
+}
+
+function alternateBlobAccess(error, current) {
+  const message = String(error?.message || error || "").toLowerCase();
+  if (error?.name === "BlobAccessError" || /failed to fetch blob: 403/i.test(message) || /failed to fetch blob: 401/i.test(message)) {
+    return current === "private" ? "public" : "private";
+  }
+  if (!message) return null;
+  const mentionsMode = message.includes("private") || message.includes("public") || message.includes("access");
+  if (!mentionsMode) return null;
+  if (
+    message.includes("private store") ||
+    message.includes("requires private") ||
+    message.includes("must be private") ||
+    message.includes("cannot use public") ||
+    message.includes("use { access: 'private'") ||
+    message.includes('use { access: "private"') ||
+    (message.includes("private") && message.includes("access") && current === "public")
+  ) {
+    return "private";
+  }
+  if (
+    message.includes("public store") ||
+    message.includes("requires public") ||
+    message.includes("must be public") ||
+    message.includes("cannot use private") ||
+    message.includes("use { access: 'public'") ||
+    message.includes('use { access: "public"') ||
+    (message.includes("public") && message.includes("access") && current === "private")
+  ) {
+    return "public";
+  }
+  if (message.includes("store") && (message.includes("private") || message.includes("public"))) {
+    return current === "private" ? "public" : "private";
+  }
+  return null;
+}
+
+async function streamToText(stream) {
+  if (!stream) return "";
+  if (typeof stream.getReader === "function") {
+    return await new Response(stream).text();
+  }
+  const chunks = [];
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+class BlobStore {
+  constructor() {
+    this.kind = "blob";
+    this.access = process.env.BLOB_ACCESS || "public";
+    if (this.access !== "private" && this.access !== "public") this.access = "public";
+    this.queue = Promise.resolve();
+  }
+
+  enqueue(task) {
+    const run = this.queue.then(task, task);
+    this.queue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  blobOptions(extra = {}) {
+    const token = blobToken();
+    return token ? { ...extra, token } : extra;
+  }
+
+  async withAccessRetry(operation) {
+    try {
+      return await operation(this.access);
+    } catch (error) {
+      const flipped = alternateBlobAccess(error, this.access);
+      if (!flipped || flipped === this.access) throw error;
+      this.access = flipped;
+      return await operation(this.access);
+    }
+  }
+
+  async loadBlobModule() {
+    return import("@vercel/blob");
+  }
+
+  async readState() {
+    const blob = await this.loadBlobModule();
+    try {
+      const payload = await this.withAccessRetry(async (access) => {
+        if (typeof blob.get === "function") {
+          const result = await blob.get(BLOB_PATH, this.blobOptions({ access, useCache: false }));
+          if (!result) return null;
+          if (result.statusCode && result.statusCode !== 200) return null;
+          if (access === "public" && result.blob?.url) {
+            const freshUrl = new URL(result.blob.url);
+            freshUrl.searchParams.set("t", String(Date.now()));
+            const fresh = await fetch(freshUrl, { cache: "no-store" });
+            if (fresh.ok) return await fresh.text();
+          }
+          return await streamToText(result.stream);
+        }
+        const meta = await blob.head(BLOB_PATH, this.blobOptions());
+        const headers = { Accept: "application/json" };
+        if (access === "private") {
+          headers.Authorization = `Bearer ${blobToken()}`;
+        }
+        const url = new URL(meta.url);
+        url.searchParams.set("t", String(Date.now()));
+        const response = await fetch(url, { cache: "no-store", headers });
+        if (response.status === 404) return null;
+        if (!response.ok) {
+          throw new Error(`blob read failed: ${response.status}`);
+        }
+        return await response.text();
+      });
+      if (!payload) return emptyBlobState();
+      const parsed = JSON.parse(payload);
+      return {
+        snapshot: parsed?.snapshot || null,
+        jobs: Array.isArray(parsed?.jobs) ? parsed.jobs : [],
+        equity: Array.isArray(parsed?.equity) ? parsed.equity : [],
+        lastIngestAt: parsed?.lastIngestAt ?? null,
+      };
+    } catch (error) {
+      if (isBlobNotFound(error)) return emptyBlobState();
+      throw error;
+    }
+  }
+
+  async writeState(state) {
+    const blob = await this.loadBlobModule();
+    const json = JSON.stringify(state);
+    const putOnce = async (access, cacheControlMaxAge) =>
+      blob.put(
+        BLOB_PATH,
+        json,
+        this.blobOptions({
+          access,
+          addRandomSuffix: false,
+          allowOverwrite: true,
+          contentType: "application/json",
+          cacheControlMaxAge,
+        })
+      );
+
+    try {
+      await this.withAccessRetry((access) => putOnce(access, 0));
+    } catch (error) {
+      const message = String(error?.message || error || "").toLowerCase();
+      if (message.includes("cache") || message.includes("maxage") || message.includes("1 minute") || message.includes("60")) {
+        await this.withAccessRetry((access) => putOnce(access, 60));
+        return;
+      }
+      throw error;
+    }
+  }
+
+  normalizeJobs(jobs) {
+    return [...jobs].sort((a, b) => Number(b.sortTs) - Number(a.sortTs) || Number(b.updatedAt) - Number(a.updatedAt));
+  }
+
+  normalizeEquity(points) {
+    return [...points].sort((a, b) => Number(a.at) - Number(b.at));
+  }
+
+  async getSnapshot() {
+    return this.enqueue(async () => {
+      const state = await this.readState();
+      if (!state.snapshot) return null;
+      return {
+        payload: state.snapshot.payload,
+        receivedAt: Number(state.snapshot.receivedAt),
+      };
+    });
+  }
+
+  async saveSnapshot(payload, receivedAt) {
+    return this.enqueue(async () => {
+      const state = await this.readState();
+      state.snapshot = { payload, receivedAt };
+      state.lastIngestAt = receivedAt;
+      await this.writeState(state);
+    });
+  }
+
+  async getJob(id) {
+    return this.enqueue(async () => {
+      const state = await this.readState();
+      const row = state.jobs.find((job) => String(job.id) === String(id));
+      return row ? row.payload : null;
+    });
+  }
+
+  async upsertJob(job, sortTs, updatedAt) {
+    return this.enqueue(async () => {
+      const state = await this.readState();
+      const next = {
+        id: String(job.id),
+        payload: job,
+        sortTs,
+        updatedAt,
+      };
+      const index = state.jobs.findIndex((row) => String(row.id) === String(job.id));
+      if (index >= 0) state.jobs[index] = next;
+      else state.jobs.push(next);
+      state.jobs = this.normalizeJobs(state.jobs).slice(0, BLOB_JOB_KEEP);
+      await this.writeState(state);
+    });
+  }
+
+  async listJobs(limit = JOB_KEEP) {
+    return this.enqueue(async () => {
+      const state = await this.readState();
+      return this.normalizeJobs(state.jobs)
+        .slice(0, Math.min(limit, BLOB_JOB_KEEP))
+        .map((row) => row.payload);
+    });
+  }
+
+  async trimJobs(keep = JOB_KEEP) {
+    return this.enqueue(async () => {
+      const state = await this.readState();
+      state.jobs = this.normalizeJobs(state.jobs).slice(0, Math.min(keep, BLOB_JOB_KEEP));
+      await this.writeState(state);
+    });
+  }
+
+  async upsertEquity(point) {
+    return this.enqueue(async () => {
+      const state = await this.readState();
+      const next = {
+        at: point.at,
+        dailyPnl: point.dailyPnl,
+        totalExposureUsd: point.totalExposureUsd,
+        equityUsd: point.equityUsd,
+      };
+      const index = state.equity.findIndex((row) => Number(row.at) === Number(point.at));
+      if (index >= 0) state.equity[index] = next;
+      else state.equity.push(next);
+      state.equity = this.normalizeEquity(state.equity).slice(-BLOB_EQUITY_KEEP);
+      await this.writeState(state);
+    });
+  }
+
+  async listEquity(limit = EQUITY_KEEP) {
+    return this.enqueue(async () => {
+      const state = await this.readState();
+      return this.normalizeEquity(state.equity)
+        .slice(-Math.min(limit, BLOB_EQUITY_KEEP))
+        .map((row) => ({
+          at: Number(row.at),
+          dailyPnl: Number(row.dailyPnl),
+          totalExposureUsd: Number(row.totalExposureUsd),
+          equityUsd: Number(row.equityUsd),
+        }));
+    });
+  }
+
+  async trimEquity(keep = EQUITY_KEEP) {
+    return this.enqueue(async () => {
+      const state = await this.readState();
+      state.equity = this.normalizeEquity(state.equity).slice(-Math.min(keep, BLOB_EQUITY_KEEP));
+      await this.writeState(state);
+    });
+  }
+}
+
 export async function createStore() {
   if (process.env.DATABASE_URL) {
     const store = new PostgresStore(process.env.DATABASE_URL);
     await store.init();
     return store;
   }
-  return new SqliteStore();
+  if (process.env.BLOB_READ_WRITE_TOKEN) {
+    return new BlobStore();
+  }
+  const { DatabaseSync } = await import("node:sqlite");
+  return new SqliteStore(DatabaseSync);
 }
 
 export async function ingestTelemetry(store, raw) {
