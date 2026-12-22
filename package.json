@@ -1,0 +1,19 @@
+{
+  "name": "arbdesk-hud",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ArbDesk live game-HUD dashboard for crypto arbitrage telemetry",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node server/index.js",
+    "test": "node scripts/smoke.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "pg": "^8.13.1"
+  }
+}

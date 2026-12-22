@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#07090d" />
+    <title>ArbDesk 战术控制台</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;600;700&family=Orbitron:wght@500;700&family=Share+Tech+Mono&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="fx-grid" aria-hidden="true"></div>
+    <div class="fx-scan" aria-hidden="true"></div>
+
+    <div class="topbar">
+    <header class="hud">
+      <div class="brand">
+        <div class="brand-mark">AD</div>
+        <div>
+          <div class="brand-kicker">ARBDESK // TACTICAL HUD</div>
+          <h1>套利作战控制台</h1>
+        </div>
+      </div>
+
+      <div class="hud-status">
+        <div class="status-pill" id="statusPill">
+          <span class="dot"></span>
+          <span id="statusText">模拟预览</span>
+        </div>
+        <div class="hud-meta">
+          <span id="heartbeatText">等待同步</span>
+          <span id="latencyText">延迟 -- / -- ms</span>
+          <span id="modeText">MODE --</span>
+        </div>
+      </div>
+
+      <div class="hud-readouts">
+        <div class="readout">
+          <label>当日盈亏</label>
+          <strong id="pnlValue">0.000</strong>
+          <small>USDT</small>
+        </div>
+        <div class="readout">
+          <label>权益净值</label>
+          <strong id="equityValue">0.00</strong>
+          <small>USDT</small>
+        </div>
+        <button class="audio-btn" id="audioBtn" type="button" aria-pressed="false">音效 关</button>
+      </div>
+    </header>
+
+    <nav class="mobile-nav" id="mobileNav">
+      <a href="#risk">护盾</a>
+      <a href="#positions">持仓</a>
+      <a href="#log">战报</a>
+      <a href="#radar">雷达</a>
+      <a href="#charts">曲线</a>
+    </nav>
+    </div>
+
+    <main class="deck">
+      <section class="panel" id="risk">
+        <div class="panel-head">
+          <h2>风控护盾</h2>
+          <span class="chip" id="reconBadge">对账待命</span>
+        </div>
+        <div class="gauges" id="gauges"></div>
+      </section>
+
+      <section class="split">
+        <div class="panel" id="positions">
+          <div class="panel-head">
+            <h2>在场单位 / 当前持仓</h2>
+            <span class="chip" id="posCount">0 单位</span>
+          </div>
+          <div class="cards" id="positionCards"></div>
+        </div>
+
+        <div class="panel radar-panel" id="radar">
+          <div class="panel-head">
+            <h2>套利扫描雷达</h2>
+            <span class="chip" id="routeCount">0 路径</span>
+          </div>
+          <div class="radar-wrap">
+            <div class="radar-scope" aria-hidden="true">
+              <div class="radar-sweep"></div>
+            </div>
+            <div class="radar-list" id="radarList"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="split lower">
+        <div class="panel" id="log">
+          <div class="panel-head">
+            <h2>每笔操作战报</h2>
+            <span class="chip" id="jobCount">0 笔</span>
+          </div>
+          <div class="filters" id="filters"></div>
+          <div class="combat-log" id="combatLog"></div>
+        </div>
+
+        <div class="panel" id="charts">
+          <div class="panel-head">
+            <h2>盈亏与敞口曲线</h2>
+            <span class="chip" id="seriesCount">0 点</span>
+          </div>
+          <canvas id="pnlChart" width="800" height="280"></canvas>
+          <div class="chart-legend">
+            <span class="lg equity">权益</span>
+            <span class="lg pnl">当日盈亏</span>
+            <span class="lg exp">总敞口</span>
+          </div>
+          <div class="latency-strip" id="latencyStrip"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span id="sourceNote">Demo / 预览模式 · 等待 ArbDesk 推送</span>
+      <span>自主刷新 · 不消耗 AI token</span>
+    </footer>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
