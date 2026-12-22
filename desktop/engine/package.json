@@ -1,0 +1,18 @@
+{
+  "name": "arbdesk-local",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.15.0"
+  },
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "ccxt": "4.5.98",
+    "decimal.js": "10.6.0",
+    "http-proxy-agent": "7.0.2",
+    "https-proxy-agent": "7.0.6"
+  }
+}

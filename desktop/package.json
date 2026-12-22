@@ -1,0 +1,74 @@
+{
+  "name": "arbdesk-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ArbDesk macOS desktop workbench",
+  "type": "module",
+  "main": "electron/main.mjs",
+  "author": "ArbDesk",
+  "engines": {
+    "node": ">=22.15.0"
+  },
+  "scripts": {
+    "start": "electron .",
+    "engine": "node engine/server.mjs",
+    "test": "node scripts/smoke.mjs",
+    "dist": "node scripts/build-dmg.mjs",
+    "pack": "electron-builder --mac dmg --arm64"
+  },
+  "build": {
+    "appId": "app.arbdesk.desktop",
+    "productName": "ArbDesk",
+    "copyright": "ArbDesk",
+    "asar": true,
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "engine",
+        "to": "engine",
+        "filter": [
+          "**/*",
+          "node_modules/**/*",
+          "!**/.local/**",
+          "!**/node_modules/.cache/**"
+        ]
+      },
+      {
+        "from": "ui",
+        "to": "ui"
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.finance",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "artifactName": "ArbDesk-${arch}.${ext}",
+      "darkModeSupport": true
+    },
+    "dmg": {
+      "artifactName": "ArbDesk-arm64.dmg",
+      "title": "ArbDesk"
+    },
+    "afterPack": "./scripts/after-pack.mjs"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.1"
+  }
+}
