@@ -1,0 +1,78 @@
+name: Build macOS DMG
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "desktop/**"
+      - ".github/workflows/build-mac-dmg.yml"
+    tags:
+      - "desktop-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify Apple Silicon runner
+        run: |
+          uname -a
+          test "$(uname -m)" = "arm64"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Install engine dependencies
+        working-directory: desktop/engine
+        run: npm ci --omit=dev
+
+      - name: Smoke tests
+        working-directory: desktop
+        run: npm test
+
+      - name: Build ArbDesk-arm64.dmg
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npm run dist
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArbDesk-arm64.dmg
+          path: desktop/dist/ArbDesk-arm64.dmg
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          DMG="desktop/dist/ArbDesk-arm64.dmg"
+          test -f "$DMG"
+          if [[ "${GITHUB_REF}" == refs/tags/desktop-v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            TITLE="ArbDesk ${TAG}"
+          else
+            TAG="desktop-latest"
+            TITLE="ArbDesk desktop latest"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "macOS Apple Silicon build of ArbDesk desktop."
+          else
+            gh release create "$TAG" "$DMG" --title "$TITLE" --notes "macOS Apple Silicon build of ArbDesk desktop."
+          fi

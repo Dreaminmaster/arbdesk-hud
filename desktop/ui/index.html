@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="arbdesk-session" content="__SESSION__" />
+    <meta name="color-scheme" content="dark" />
+    <title>ArbDesk</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <img src="/mark.svg" alt="" width="28" height="28" />
+          <div>
+            <div class="brand-name">ArbDesk</div>
+            <div class="brand-sub">量化交易工作台</div>
+          </div>
+        </div>
+        <div class="status-cluster">
+          <span id="mode-badge" class="badge">未连接</span>
+          <span id="venue-line" class="venue-line">—</span>
+          <span id="run-line" class="run-line">待机</span>
+        </div>
+        <div class="kpis">
+          <div class="kpi">
+            <div class="kpi-label">可用余额</div>
+            <div class="kpi-value" id="kpi-balance">—</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">当前交易金额</div>
+            <div class="kpi-value" id="kpi-exposure">—</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">日内盈亏</div>
+            <div class="kpi-value" id="kpi-pnl">—</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">活跃持仓</div>
+            <div class="kpi-value" id="kpi-positions">0</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">活跃路径</div>
+            <div class="kpi-value" id="kpi-routes">0</div>
+          </div>
+        </div>
+        <div class="controls">
+          <button id="btn-run" class="btn primary" type="button">启动</button>
+          <button id="btn-kill" class="btn danger" type="button">紧急停止</button>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <nav class="sidebar">
+          <button class="nav-item active" data-view="desk" type="button">交易工作台</button>
+          <button class="nav-item" data-view="accounts" type="button">账户与连接</button>
+          <button class="nav-item" data-view="config" type="button">配置中心</button>
+          <div class="sidebar-foot">
+            <div class="muted" id="scan-line">扫描 —</div>
+            <div class="muted" id="clock-line">—</div>
+          </div>
+        </nav>
+
+        <main class="main">
+          <section id="view-desk" class="view active">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>当前持仓</h2>
+                <span class="muted" id="pos-count">0</span>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>标的</th>
+                      <th>策略</th>
+                      <th>多 / 空腿</th>
+                      <th class="num">数量</th>
+                      <th class="num">实际交易金额</th>
+                      <th class="num">平仓价差</th>
+                      <th class="num">预估盈亏</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="positions-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h2>实时套利路径</h2>
+                <div class="filters">
+                  <select id="route-strategy"></select>
+                  <input id="route-search" type="search" placeholder="搜索币对 / 路径" />
+                </div>
+              </div>
+              <div class="table-wrap tall">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>币对</th>
+                      <th>策略</th>
+                      <th>路径</th>
+                      <th class="num">买入名义额</th>
+                      <th class="num">毛差</th>
+                      <th class="num">净额</th>
+                      <th class="num">净边际</th>
+                      <th>状态</th>
+                    </tr>
+                  </thead>
+                  <tbody id="routes-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h2>执行流水</h2>
+                <button id="btn-csv" class="btn ghost" type="button">导出 CSV</button>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>时间</th>
+                      <th>批次</th>
+                      <th>路径</th>
+                      <th>动作</th>
+                      <th>状态</th>
+                      <th class="num">实际成交净额</th>
+                      <th class="num">资金费</th>
+                    </tr>
+                  </thead>
+                  <tbody id="jobs-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section id="view-accounts" class="view">
+            <div class="panel">
+              <div class="panel-head"><h2>已连接交易所</h2></div>
+              <div id="venue-cards" class="cards"></div>
+            </div>
+            <div class="split">
+              <div class="panel">
+                <div class="panel-head"><h2>云端看板</h2></div>
+                <div class="stack" id="telemetry-box"></div>
+              </div>
+              <div class="panel">
+                <div class="panel-head"><h2>本地数据</h2></div>
+                <div class="stack">
+                  <div class="kv"><span>目录</span><code id="data-dir">—</code></div>
+                  <div class="kv"><span>账本</span><code id="sqlite-path">—</code></div>
+                  <button id="btn-open-dir" class="btn" type="button">打开数据目录</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section id="view-config" class="view">
+            <div class="subtabs">
+              <button class="subtab active" data-tab="access" type="button">接入与凭证</button>
+              <button class="subtab" data-tab="strategy" type="button">策略与标的</button>
+              <button class="subtab" data-tab="risk" type="button">风控与执行</button>
+            </div>
+
+            <div id="tab-access" class="tab active panel">
+              <div class="form-grid">
+                <label>运行模式
+                  <select id="cfg-mode">
+                    <option value="demo">演示</option>
+                    <option value="paper">模拟</option>
+                    <option value="live">实盘</option>
+                  </select>
+                </label>
+                <label>平台
+                  <select id="cfg-venue"></select>
+                </label>
+                <label>API Key
+                  <input id="cfg-key" type="password" autocomplete="off" />
+                </label>
+                <label>Secret
+                  <input id="cfg-secret" type="password" autocomplete="off" />
+                </label>
+                <label>Passphrase
+                  <input id="cfg-pass" type="password" autocomplete="off" />
+                </label>
+                <label class="check">
+                  <input id="cfg-remember" type="checkbox" />
+                  本地加密保存
+                </label>
+                <label>HTTP_PROXY
+                  <input id="cfg-http-proxy" type="text" placeholder="http://127.0.0.1:7890" />
+                </label>
+                <label>HTTPS_PROXY
+                  <input id="cfg-https-proxy" type="text" placeholder="http://127.0.0.1:7890" />
+                </label>
+                <label>看板 URL
+                  <input id="cfg-telemetry-url" type="text" />
+                </label>
+                <label>看板 Token
+                  <input id="cfg-telemetry-token" type="password" autocomplete="off" />
+                </label>
+                <label class="check">
+                  <input id="cfg-telemetry-on" type="checkbox" />
+                  同步云端看板
+                </label>
+              </div>
+            </div>
+
+            <div id="tab-strategy" class="tab panel">
+              <div class="form-grid">
+                <label class="wide">交易对
+                  <textarea id="cfg-symbols" rows="4"></textarea>
+                </label>
+                <div class="wide">
+                  <div class="field-label">策略</div>
+                  <div id="cfg-strategies" class="chips"></div>
+                </div>
+                <label>计价币
+                  <input id="cfg-quote" type="text" />
+                </label>
+                <label>单笔交易金额
+                  <input id="cfg-size" type="number" step="any" />
+                </label>
+                <label>入场阈值 minBps
+                  <input id="cfg-minbps" type="number" step="any" />
+                </label>
+                <label>平仓阈值 exitBps
+                  <input id="cfg-exitbps" type="number" step="any" />
+                </label>
+                <label>滑点 slipBps
+                  <input id="cfg-slipbps" type="number" step="any" />
+                </label>
+                <label>持仓小时数
+                  <input id="cfg-hours" type="number" step="any" />
+                </label>
+                <label>冷却间隔（秒）
+                  <input id="cfg-cooldown" type="number" step="any" />
+                </label>
+              </div>
+            </div>
+
+            <div id="tab-risk" class="tab panel">
+              <div class="form-grid">
+                <label>总敞口上限
+                  <input id="cfg-max-total" type="number" step="any" />
+                </label>
+                <label>单所敞口上限
+                  <input id="cfg-max-venue" type="number" step="any" />
+                </label>
+                <label>日内最大亏损
+                  <input id="cfg-max-daily" type="number" step="any" />
+                </label>
+                <label>单笔最大亏损
+                  <input id="cfg-max-trade" type="number" step="any" />
+                </label>
+                <label>最小深度倍数
+                  <input id="cfg-depth-mult" type="number" step="any" />
+                </label>
+                <label>纠偏重试
+                  <input id="cfg-hedge-retries" type="number" step="1" />
+                </label>
+                <label>纠偏滑点
+                  <input id="cfg-hedge-slip" type="number" step="any" />
+                </label>
+                <label>委托延迟上限 ms
+                  <input id="cfg-latency" type="number" step="1" />
+                </label>
+                <label class="check"><input id="cfg-autofees" type="checkbox" />自动费率</label>
+                <label class="check"><input id="cfg-autosize" type="checkbox" />自动仓位</label>
+                <label class="check"><input id="cfg-autoresume" type="checkbox" />自动恢复</label>
+              </div>
+            </div>
+          </section>
+        </main>
+      </div>
+
+      <footer id="config-bar" class="config-bar hidden">
+        <button id="btn-apply" class="btn primary" type="button">应用并启动</button>
+        <button id="btn-reset" class="btn" type="button">重置为 OKX 预设</button>
+      </footer>
+    </div>
+
+    <aside id="drawer" class="drawer" hidden>
+      <div class="drawer-head">
+        <div>
+          <div class="drawer-kicker" id="drawer-kicker">详情</div>
+          <h3 id="drawer-title">—</h3>
+        </div>
+        <button id="drawer-close" class="btn ghost" type="button">关闭</button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </aside>
+    <div id="toast" class="toast" hidden></div>
+    <script src="/app.js"></script>
+  </body>
+</html>

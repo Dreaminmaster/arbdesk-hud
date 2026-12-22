@@ -1,0 +1,20 @@
+import {homedir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {mkdirSync} from 'node:fs';
+
+export function resolveDataDir(){
+  const override=String(process.env.ARBDESK_DATA_DIR||'').trim();
+  if(override)return resolve(override);
+  if(process.platform==='darwin')return join(homedir(),'Library','Application Support','ArbDesk');
+  return join(homedir(),'.arbdesk');
+}
+
+export function ensureDataDir(dir=resolveDataDir()){
+  mkdirSync(dir,{recursive:true});
+  mkdirSync(join(dir,'logs'),{recursive:true});
+  return dir;
+}
+
+export function sqlitePath(dir=resolveDataDir()){
+  return join(dir,'arbdesk.sqlite');
+}

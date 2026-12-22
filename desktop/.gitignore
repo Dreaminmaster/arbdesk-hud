@@ -1,0 +1,12 @@
+node_modules/
+engine/node_modules/
+dist/
+release/
+engine/.local/
+.local/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*
