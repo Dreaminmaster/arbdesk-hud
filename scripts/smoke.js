@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { LIVE_STALE_MS } from "../server/util.js";
+import { runBlobConcurrencyTest } from "./blob-concurrency.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(__dirname, "..");
@@ -11,7 +13,14 @@ fs.mkdirSync(dataDir, { recursive: true });
 
 const child = spawn(process.execPath, ["server/index.js"], {
   cwd: root,
-  env: { ...process.env, PORT: String(port), DATA_DIR: dataDir, TELEMETRY_WRITE_TOKEN: "" },
+  env: {
+    ...process.env,
+    PORT: String(port),
+    DATA_DIR: dataDir,
+    TELEMETRY_WRITE_TOKEN: "",
+    DATABASE_URL: "",
+    BLOB_READ_WRITE_TOKEN: "",
+  },
   stdio: ["ignore", "pipe", "pipe"],
 });
 
@@ -45,6 +54,10 @@ function assert(cond, message) {
 }
 
 try {
+  if (!process.env.LIVE_STALE_MS) {
+    assert(LIVE_STALE_MS === 20 * 60 * 1000, `expected default LIVE_STALE_MS of 20 minutes, got ${LIVE_STALE_MS}`);
+  }
+  await runBlobConcurrencyTest();
   await waitForBoot();
 
   const demo = await fetch(`http://127.0.0.1:${port}/api/live`).then((r) => r.json());
