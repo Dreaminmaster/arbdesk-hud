@@ -78,6 +78,10 @@ export function openDataDir(dir=resolveDataDir()){
     const proc=spawn('/usr/bin/open',[target],{stdio:'ignore',detached:true});
     proc.on('error',()=>{});
     proc.unref();
+  }else if(process.platform==='win32'){
+    const proc=spawn('explorer.exe',[target],{stdio:'ignore',detached:true});
+    proc.on('error',()=>{});
+    proc.unref();
   }
   return {ok:true,dataDir:target};
 }

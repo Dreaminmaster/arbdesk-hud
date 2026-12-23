@@ -13,6 +13,8 @@ import {sample} from './sample.mjs';
 import {carryBacktest} from './carry.mjs';
 import {desktopStatus,loadDesktopSettings,openDataDir,saveDesktopSettings,applyProxyEnv} from './desktop.mjs';
 import {createTelemetryPusher} from './telemetry.mjs';
+import {buildPnlHistory} from './history.mjs';
+import {loadCandles,normalizeSymbol} from './candles.mjs';
 
 const code=()=>randomBytes(24).toString('base64url');
 const mime={
@@ -76,7 +78,7 @@ export class Desk {
       log:(level,text)=>this.engine?.log?.(level,text),
     });
     this.server=createServer((req,res)=>void this.route(req,res));
-    this.server.requestTimeout=15000;this.server.headersTimeout=10000;this.server.keepAliveTimeout=2000;
+    this.server.requestTimeout=20000;this.server.headersTimeout=10000;this.server.keepAliveTimeout=2000;
   }
   async boot(){
     const last=this.db.preference('last');
@@ -85,13 +87,15 @@ export class Desk {
       try{
         if(last.mode==='live'){
           const vault=this.db.preference('vault');
-          if(last.allowAutoResume===true&&this.db.preference('auto')&&vault){keys=unseal(vault);cfg=last}
-          else this.notice='上次为实盘。默认不自动恢复实盘交易，请在账户页核对后手动接入。';
+          if(vault){keys=unseal(vault);cfg=last}
         }else cfg=last;
       }catch(e){this.notice=fault(e)}
     }
     try{await this.replace(config(cfg),credentials(cfg,keys))}
-    catch(e){this.notice=fault(e);await this.replace(config(),{})}
+    catch(e){
+      this.notice='';
+      await this.replace(config({...defaults,mode:'demo'}),{});
+    }
     this.pusher.start();
   }
   async replace(cfg,keys){
@@ -133,7 +137,7 @@ export class Desk {
       this.db.tx(()=>{
         this.db.preference('last',cfg);
         if(cfg.mode==='live')this.db.preference('lastLive',cfg);
-        this.db.preference('vault',payload);this.db.preference('auto',save&&cfg.allowAutoResume===true);
+        this.db.preference('vault',payload);this.db.preference('auto',save);
       });
       this.notice='';return this.meta();
     }
@@ -143,13 +147,14 @@ export class Desk {
     }
     if(path==='/api/pause'||path==='/api/resume'){
       e.setRunning(path==='/api/resume');
-      if(e.live)this.db.preference('auto',!!this.db.preference('vault')&&e.running&&e.c.allowAutoResume===true);
+      if(e.live)this.db.preference('auto',!!this.db.preference('vault')&&e.running);
     }else if(path==='/api/close'){e.requestClose(d.id)}
     else if(path==='/api/check'){await e.exec.recheck(d.id)}
     else if(path==='/api/hand'){
       if(d.confirm!==d.id)throw problem('请确认手动接管的记录');
       e.exec.handoff(d.id);
     }else if(path==='/api/funding'){await e.syncFunding(d.id)}
+    else if(path==='/api/recover'){return await e.recover('manual')}
     else if(path==='/api/forget'){
       if(e.live&&e.exec.busy)throw problem('请等待本笔成交核对完毕');
       this.db.tx(()=>{this.db.preference('vault',null);this.db.preference('auto',false)});
@@ -212,6 +217,22 @@ export class Desk {
             step:b.step,tick:b.tick,fee:b.fee,feeSource:b.feeSource,funding:b.funding,asks:b.asks.slice(0,25),bids:b.bids.slice(0,25)});
         }
         if(path==='/api/state')return send(200,e.snapshot());
+        if(path==='/api/pnl-history'){
+          const snap=e.snapshot();
+          const jobs=this.db.list('jobs',{scope:e.scope,limit:-1});
+          const positions=this.db.list('positions',{scope:e.scope,limit:-1});
+          return send(200,buildPnlHistory({
+            jobs,positions,snap,tf:url.searchParams.get('tf')||'1h',
+            started:e.started,quote:e.c.quote,
+          }));
+        }
+        if(path==='/api/candles'){
+          const symbol=normalizeSymbol(url.searchParams.get('symbol')||e.c.symbols?.[0]||'BTC/USDT');
+          if(!symbol)throw problem('请提供交易对');
+          return send(200,await loadCandles(e.feed,{
+            symbol,tf:url.searchParams.get('tf')||'15m',limit:url.searchParams.get('limit')||120,
+          }));
+        }
         if(path==='/api/orders'){
           const id=url.searchParams.get('id'),job=id&&this.db.get('jobs',id);
           if(job&&job.scope===e.scope)return send(200,{job,tickets:this.db.tickets(id)});

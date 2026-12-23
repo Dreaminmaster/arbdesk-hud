@@ -17,7 +17,8 @@ export class Engine{
       active:()=>this.running&&!this.stopped});
     this.running=true;this.stopped=false;this.busy=false;this.ready=false;this.cool=new Map();this.retry=new Map();
     this.events=new Map();this.rows=[];this.exits=[];this.history=[];this.closeList=new Set();this.started=Date.now();this.scans=0;
-    this.breaker=null;this.reconciliation=null;
+    this.breaker=null;this.reconciliation=null;this.recovering=false;this.link='up';this.staleSince=0;
+    this.feed.onRecover=()=>{if(!this.recovering)void this.recover('feed')};
     this.risk={totalExposureUsd:0,venueExposureUsd:{},dailyRealizedPnl:0,dailyUnrealizedPnl:0,dailyPnl:0,
       breaker:null,latency:this.broker.latencyStats(),rateLimits:{},reconciliation:null};
     for(const j of db.list('jobs',{scope:this.scope,limit:500}))if(j.key&&j.ended)this.cool.set(j.key,Math.max(this.cool.get(j.key)||0,j.ended));
@@ -40,24 +41,16 @@ export class Engine{
       }
     }
     this.log('info',({demo:'合成行情 · 模拟撮合',paper:'公开行情 · 模拟撮合',live:'真实账户 · 自动交易'})[this.c.mode]+' 启动');
-    if(this.exec.locked())this.log('warn','上次有未核清的订单，已恢复记录，等待查单');
     this.opening=this.feed.start(keys).then(async()=>{
       if(this.stopped)return;
-      if(this.live){
-        const rec=await this.broker.reconcile(this.c.venues,this.db.positions(this.scope));
-        this.reconciliation=rec;
-        if(!rec.ok){
-          const summary=rec.mismatches.map(m=>m.note).slice(0,3).join('；');
-          this.db.save('jobs',{
-            id:randomUUID(),scope:this.scope,mode:this.c.mode,state:'review',action:'reconcile',
-            type:'reconcile',route:'启动对账',quote:this.c.quote,legs:[],created:Date.now(),ended:Date.now(),
-            mismatches:rec.mismatches,note:'启动对账发现 '+rec.mismatches.length+' 项差异：'+summary
-          },true);
-          this.db.log(this.scope,'warn','启动对账发现差异，已锁定新实盘委托：'+summary);
-        }
+      if(this.c.mode!=='demo'){
+        const until=Date.now()+10000;
+        while(!this.stopped&&!this.feed.books.size&&Date.now()<until)await new Promise(r=>setTimeout(r,120));
+        if(!this.feed.books.size)throw problem('行情未就绪');
       }
+      await this.reconcileLive('boot');
       if(!this.stopped)this.ready=true;
-    }).catch(e=>this.log('warn',fault(e)));
+    });
     if(tick){
       const step=async()=>{
         if(this.stopped)return;
@@ -66,6 +59,7 @@ export class Engine{
       };
       void step();
     }
+    await this.opening;
     return this;
   }
   setRunning(on){
@@ -75,8 +69,46 @@ export class Engine{
   }
   async close(){
     this.running=false;this.stopped=true;clearTimeout(this.timer);
-    while(this.busy||this.exec.busy)await new Promise(r=>setTimeout(r,50));
+    while(this.busy||this.exec.busy||this.recovering)await new Promise(r=>setTimeout(r,50));
     await this.feed.close();
+  }
+  async reconcileLive(reason='recover'){
+    if(!this.live)return this.reconciliation;
+    for(const job of this.db.pending(this.scope)){
+      if(job.action==='reconcile'||this.exec.busy)continue;
+      try{await this.exec.recheck(job.id)}catch(e){this.log('warn',fault(e))}
+    }
+    const rec=await this.broker.reconcile(this.c.venues,this.db.positions(this.scope));
+    this.reconciliation=rec;
+    if(!rec.ok){
+      const summary=rec.mismatches.map(m=>m.note).slice(0,3).join('；');
+      const existing=this.db.pending(this.scope).find(j=>j.action==='reconcile');
+      if(!existing){
+        this.db.save('jobs',{
+          id:randomUUID(),scope:this.scope,mode:this.c.mode,state:'review',action:'reconcile',
+          type:'reconcile',route:'对账',quote:this.c.quote,legs:[],created:Date.now(),ended:Date.now(),
+          mismatches:rec.mismatches,note:reason+' · '+rec.mismatches.length+' · '+summary
+        },true);
+      }else this.db.save('jobs',{...existing,mismatches:rec.mismatches,note:reason+' · '+rec.mismatches.length+' · '+summary});
+    }else{
+      for(const job of this.db.pending(this.scope).filter(j=>j.action==='reconcile')){
+        this.db.save('jobs',{...job,state:'done',ended:Date.now(),note:reason+' · 对账一致'});
+      }
+    }
+    return rec;
+  }
+  async recover(reason='recover'){
+    if(this.stopped||this.recovering)return {ok:false,busy:true};
+    this.recovering=true;this.link='recovering';
+    try{
+      if(this.c.mode!=='demo')await this.feed.reconnectAll();
+      await this.reconcileLive(reason);
+      this.link='up';this.staleSince=0;
+      return {ok:true,reconciliation:this.reconciliation,reason};
+    }catch(e){
+      this.link='down';this.log('warn',fault(e));
+      return {ok:false,error:fault(e)};
+    }finally{this.recovering=false}
   }
   async emergencyStop(){return this.killSwitch()}
   async killSwitch(){
@@ -233,7 +265,15 @@ export class Engine{
         this.history.push({ts:now,spot:top(r=>!r.estimate),carry:top(r=>r.estimate)});
         if(this.history.length>180)this.history.shift();
       }
-      if(!this.running||locked||!this.ready)return;
+      const fresh=books.filter(b=>now-b.at<=c.maxAge);
+      if(c.mode!=='demo'&&!fresh.length){
+        this.link='down';
+        if(!this.staleSince)this.staleSince=now;
+        if(now-this.staleSince>4000)void this.recover('stale');
+        return;
+      }
+      this.staleSince=0;if(this.link!=='recovering')this.link=this.feed.link||'up';
+      if(!this.running||locked||!this.ready||this.recovering)return;
       const exit=this.exits.find(p=>p.signal?.reason&&now>=(this.retry.get(p.id)||0)&&!this.unavailable(p.signal.legs,true));
       let row=exit?{...exit,...exit.signal}:this.rows.find(r=>!r.blocked);
       if(!row)return;
@@ -286,7 +326,8 @@ export class Engine{
       pending:this.db.pending(this.scope),positions:this.exits,closeList:[...this.closeList],jobs,
       events:this.db.list('events',{scope:this.scope,limit:35}),
       wallets:[],books:[],now,extra:this.feed.extra,sweep:this.feed.sweepReport,
-      risk:this.computeRisk(this.db.positions(this.scope),this.exits,now)};
+      risk:this.computeRisk(this.db.positions(this.scope),this.exits,now),
+      link:this.link,recovering:this.recovering};
     for(const b of this.feed.books.values()){
       state.books.push({id:b.id,venue:b.venue,symbol:b.symbol,kind:b.kind,ask:b.asks[0],bid:b.bids[0],at:b.at,ts:b.ts,
         unit:b.unit,source:b.source,fee:b.fee,feeSource:b.feeSource,step:b.step,minCost:b.minCost,min:b.min,funding:b.funding,

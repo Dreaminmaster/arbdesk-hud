@@ -33,7 +33,42 @@ export class Feed {
     this.nodes=new Map();this.broker=broker;this.event=event;this.positions=positions;this.factory=factory;
     this.stopped=false;this.timers=new Set();this.seq=0;
     this.extra=[];this.survey=null;this.subscribed=new Set();this.sweepReport=null;this.round=0;
+    this.keys={};this.fails=new Map();this.reconnecting=new Set();this.onRecover=null;this.link='up';
     for(const id of cfg.venues)this.nodes.set(id,{id,status:'loading',wanted:0,errors:{},updates:0});
+  }
+  backoff(id){
+    const n=this.fails.get(id)||0;
+    this.fails.set(id,n+1);
+    return Math.min(60000,1000*2**Math.min(6,n));
+  }
+  markUp(id){
+    const was=this.fails.get(id)||0;
+    this.fails.set(id,0);
+    const node=this.nodes.get(id);if(node)node.status=this.c.mode==='demo'?'demo':'connected';
+    this.link='up';
+    if(was>0&&this.onRecover)void this.onRecover(id);
+  }
+  isNet(e){
+    const text=String(e?.code||'')+' '+String(e?.cause?.code||'')+' '+String(e?.message||e||'');
+    return /ECONNRESET|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|network|fetch failed|socket|disconnected|closed/i.test(text);
+  }
+  async reconnect(id){
+    if(this.stopped||this.c.mode==='demo'||this.reconnecting.has(id))return;
+    this.reconnecting.add(id);this.link='down';
+    const node=this.nodes.get(id);if(node)node.status='reconnecting';
+    try{
+      const stream=this.streams.get(id);if(stream){this.streams.delete(id);await dispose(stream)}
+      const ex=this.clients.get(id);if(ex){this.clients.delete(id);await dispose(ex)}
+      await this.connect(id,this.keys[id]);
+      this.markUp(id);
+    }catch(e){
+      if(node){node.status='error';node.errors.connection=fault(e)}
+      this.later(this.backoff(id),()=>this.reconnect(id));
+    }finally{this.reconnecting.delete(id)}
+  }
+  async reconnectAll(){
+    if(this.c.mode==='demo')return;
+    await Promise.allSettled(this.c.venues.map(id=>this.reconnect(id)));
   }
   later(ms,fn){
     if(this.stopped)return;
@@ -41,6 +76,7 @@ export class Feed {
     this.timers.add(timer);
   }
   async start(keys={}) {
+    this.keys=keys||{};
     if(this.c.mode==='demo'){
       const tick=()=>{
         if(this.stopped)return;
@@ -54,6 +90,9 @@ export class Feed {
       tick();return;
     }
     await Promise.allSettled(this.c.venues.map(id=>this.connect(id,keys[id])));
+    if(!this.stopped&&this.c.mode!=='demo'&&![...this.nodes.values()].some(n=>n.status==='connected')){
+      throw problem('行情未连接');
+    }
     if(!this.stopped&&this.c.discover>0&&this.clients.size>=2){
       try{
         const data=await this.discover();
@@ -192,7 +231,7 @@ export class Feed {
           this.streams.set(id,stream);ws=stream;
         }else if(c.transport==='ws')throw problem('平台不支持深度推送，改用自动或 REST');
       }
-      node.status='connected';
+      node.status='connected';this.fails.set(id,0);
       if(ex.assetAt)this.later(305000,()=>this.refreshAssets(ex,ws,node));
       for(const symbol of symbols){
         if(ex.market(symbol).swap&&ex.has.fetchFundingRate)void this.pollRate(ex,symbol,node);
@@ -203,7 +242,9 @@ export class Feed {
     }catch(e){
       if(isRateLimitError(e))this.broker?.recordRateLimit(id,e);
       node.status='error';node.errors.connection=fault(e);
+      this.link='down';
       this.event('warn',id+' · '+fault(e));
+      if(this.isNet(e)||node.status==='error')this.later(this.backoff(id),()=>this.reconnect(id));
     }
   }
   async refreshAssets(ex,ws,node) {
@@ -241,14 +282,16 @@ export class Feed {
         const raw=await ex.watchOrderBook(symbol);
         if(this.stopped)return;
         const b=normalizeBook(ex,symbol,raw,this.c,Date.now(),'WS');
-        this.accept(b,node);fails=0;delete node.errors['WS '+symbol];
+        this.accept(b,node);fails=0;this.markUp(ex.id);delete node.errors['WS '+symbol];
       }catch(e){
         if(this.stopped)return;
         if(isRateLimitError(e))this.broker?.recordRateLimit(ex.id,e);
         node.errors['WS '+symbol]=fault(e);
         if(++fails>=3&&this.c.transport==='auto')return;
         if(/403|451/.test(fault(e)))return;
-        this.later(Math.min(60000,3000*2**Math.min(4,fails)),()=>this.watch(ex,symbol,node,fails));
+        const wait=this.isNet(e)?this.backoff(ex.id):Math.min(60000,3000*2**Math.min(4,fails));
+        if(this.isNet(e)&&fails>=2){this.later(wait,()=>this.reconnect(ex.id));return}
+        this.later(wait,()=>this.watch(ex,symbol,node,fails));
         return;
       }
     }
@@ -258,12 +301,13 @@ export class Feed {
     const fresh=old?.source==='WS'&&Date.now()-old.at<this.c.maxAge/2;
     let delay=this.c.refresh;
     try{
-      if(!fresh)this.accept(await book(ex,symbol,this.c),node);
+      if(!fresh){this.accept(await book(ex,symbol,this.c),node);this.markUp(ex.id)}
     }catch(e){
       if(isRateLimitError(e))this.broker?.recordRateLimit(ex.id,e);
       node.errors['book '+symbol]=fault(e);
       if(/403|451/.test(fault(e)))return;
-      delay=Math.max(delay,12000);
+      delay=this.isNet(e)?this.backoff(ex.id):Math.max(delay,12000);
+      if(this.isNet(e)&&(this.fails.get(ex.id)||0)>=3){this.later(delay,()=>this.reconnect(ex.id));return}
     }
     this.later(delay,()=>this.pollBook(ex,symbol,node));
   }

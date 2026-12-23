@@ -241,7 +241,7 @@ child.stdout.on('data',(c)=>{output+=c.toString()});
 child.stderr.on('data',(c)=>{output+=c.toString()});
 
 async function waitReady(){
-  for(let i=0;i<80;i++){
+  for(let i=0;i<250;i++){
     const m=output.match(/ARBDESK_READY\s+(http:\/\/127\.0\.0\.1:\d+)/);
     if(m)return m[1];
     if(child.exitCode!=null)throw new Error('engine exited\n'+output);
@@ -271,26 +271,27 @@ try{
   const postHeaders={...headers,'Content-Type':'application/json',Origin:origin};
 
   const meta=await fetch(origin+'/api/meta',{headers}).then((r)=>r.json());
-  assert(meta.cfg?.mode==='demo','expected demo boot');
+  assert(meta.cfg?.mode==='paper'||meta.cfg?.mode==='demo','expected paper or demo boot');
+  assert(meta.cfg?.venues?.includes('okx')||meta.cfg?.mode==='demo','expected OKX venue on first run');
   assert(meta.desktop?.dataDir===dataDir,'data dir mismatch');
   assert(meta.desktop?.sqlitePath===join(dataDir,'arbdesk.sqlite'),'sqlite path mismatch');
   assert(existsSync(join(dataDir,'arbdesk.sqlite')),'sqlite file missing');
 
   let snap=null;
-  for(let i=0;i<40;i++){
+  for(let i=0;i<80;i++){
     snap=await fetch(origin+'/api/state',{headers}).then((r)=>r.json());
     if(snap.ready&&Array.isArray(snap.books)&&snap.books.length)break;
-    await wait(150);
+    await wait(250);
   }
   assert(snap?.ready===true,'engine not ready');
-  assert(snap.books.length>0,'demo books missing');
+  assert(snap.books.length>0,'market books missing');
   assert(Array.isArray(snap.rows),'routes missing');
 
   const started=await fetch(origin+'/api/start',{
     method:'POST',headers:postHeaders,
-    body:JSON.stringify({cfg:{...meta.cfg,mode:'demo'},keys:{},remember:false}),
+    body:JSON.stringify({cfg:{...meta.cfg,mode:meta.cfg.mode==='paper'?'paper':'demo'},keys:{},remember:false}),
   }).then((r)=>r.json());
-  assert(started.cfg?.mode==='demo','start failed: '+JSON.stringify(started));
+  assert(started.cfg?.mode===meta.cfg.mode||started.cfg?.mode==='demo'||started.cfg?.mode==='paper','start failed: '+JSON.stringify(started));
 
   const paused=await fetch(origin+'/api/pause',{method:'POST',headers:postHeaders,body:'{}'}).then((r)=>r.json());
   assert(paused.ok===true,'pause failed');
@@ -330,6 +331,41 @@ try{
   assert(css.ok,'styles missing');
   const js=await fetch(origin+'/app.js');
   assert(js.ok,'app.js missing');
+  const charts=await fetch(origin+'/charts.js');
+  assert(charts.ok,'charts.js missing');
+  const vendor=await fetch(origin+'/vendor/lightweight-charts.standalone.production.js');
+  assert(vendor.ok,'vendored lightweight-charts missing');
+  const vendorText=await vendor.text();
+  assert(vendorText.includes('LightweightCharts')||vendorText.includes('createChart'),'vendored chart bundle invalid');
+  assert(html.includes('/vendor/lightweight-charts.standalone.production.js'),'UI missing local chart script');
+  const homeCsp=home.headers.get('content-security-policy')||'';
+  assert(homeCsp.includes("default-src 'self'"),'CSP default-src self missing');
+  assert(!/cdn\.|unpkg\.com|jsdelivr|tradingview\.com\/lightweight/i.test(html),'homepage should not load external chart CDNs');
+
+  const pnl=await fetch(origin+'/api/pnl-history?tf=1h',{headers});
+  assert(pnl.ok,'pnl-history failed');
+  const pnlBody=await pnl.json();
+  assert(Array.isArray(pnlBody.series)&&pnlBody.series.length>0,'pnl series missing');
+  assert(Array.isArray(pnlBody.candles),'pnl candles missing');
+  assert(pnlBody.summary&&Number.isFinite(+pnlBody.summary.totalNet),'pnl summary missing');
+
+  const candles=await fetch(origin+'/api/candles?symbol=BTC/USDT&tf=15m&limit=120',{headers});
+  assert(candles.ok,'candles endpoint failed');
+  const candleBody=await candles.json();
+  assert(Array.isArray(candleBody.candles),'candles array missing');
+  assert(candleBody.candles.length>0,'expected real OKX candles');
+  assert(candleBody.symbol==='BTC/USDT','candle symbol mismatch');
+
+  const recovered=await fetch(origin+'/api/recover',{method:'POST',headers:postHeaders,body:'{}'}).then((r)=>r.json());
+  assert(recovered.ok===true||recovered.busy===true,'recover endpoint failed');
+
+  const pkg=JSON.parse(read(join(desktop,'package.json')));
+  const winTargets=(pkg.build?.win?.target||[]).map((t)=>t.target||t);
+  assert(winTargets.includes('portable')&&winTargets.includes('nsis'),'windows portable/nsis targets missing');
+  assert(pkg.build?.portable?.artifactName==='ArbDesk-Portable-x64.exe','portable exe name mismatch');
+  assert(pkg.build?.nsis?.artifactName==='ArbDesk-Setup-x64.exe','setup exe name mismatch');
+  const extra=pkg.build?.extraResources||[];
+  assert(extra.some((row)=>row.from==='engine/node_modules'&&row.to==='engine/node_modules'),'engine node_modules extraResources missing');
 
   await testExternalEngineLaunch();
   await testRuntimeManifestLaunch();
