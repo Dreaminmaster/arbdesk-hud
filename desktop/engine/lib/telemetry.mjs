@@ -1,4 +1,4 @@
-const INTERVAL_MS=15_000;
+const INTERVAL_MS=60_000;
 const MAX_AGE_MS=90_000;
 
 export function buildTelemetrySnapshot(desk){
