@@ -291,6 +291,13 @@ export class V2PaperEngine {
     this.quotes = {};
     this.state = null;
     this.lastHudStatus = null;
+    this.cCfg = { ...C_CFG };
+    this.bCfg = { ...B_CFG };
+  }
+
+  applyStrategyParams({ cCfg = {}, bCfg = {} } = {}) {
+    this.cCfg = { ...C_CFG, ...cCfg };
+    this.bCfg = { ...B_CFG, ...bCfg };
   }
 
   loadState() {
@@ -449,7 +456,7 @@ export class V2PaperEngine {
     for (const [a, b] of PAIRS) {
       const key = pairKey(a, b);
       const { ha, hb } = alignedPairHist(c4Close, a, b);
-      const { z, beta } = pairZ(ha, hb, C_CFG.lookback_bars);
+      const { z, beta } = pairZ(ha, hb, this.cCfg.lookback_bars);
       const st = this.state.c_state[key];
       pairs[key] = {
         legA: a,
@@ -467,7 +474,7 @@ export class V2PaperEngine {
     // 1D breakout & trailing stop snapshots for Sleeve B
     const symbolsB = {};
     for (const s of SYMBOLS) {
-      const snap = trendSnapshot(d1[s], B_CFG);
+      const snap = trendSnapshot(d1[s], this.bCfg);
       const dir = this.state.b_state.direction[s] || 0;
       const ext = this.state.b_state.extreme[s] ?? null;
       let stopTriggerPx = null;
@@ -476,7 +483,7 @@ export class V2PaperEngine {
           dir,
           extremePx: ext ?? snap.close,
           atr14: snap.atr14,
-          atrMult: B_CFG.atr_mult,
+          atrMult: this.bCfg.atr_mult,
           donchianExitPx: dir === 1 ? snap.exit10_low : snap.exit10_high,
           spec: this.specs[s],
         });
@@ -533,7 +540,7 @@ export class V2PaperEngine {
       pnlCandles: buildPnlCandles(this.state.equity_history),
       sleeves: {
         C: {
-          cfg: C_CFG,
+          cfg: this.cCfg,
           equity: roundDec(eqC, 4),
           unrealizedUsd: roundDec(bookUnreal(bkC, this.specs, this.quotes), 4),
           realizedUsd: roundDec(bkC.realized, 4),
@@ -543,7 +550,7 @@ export class V2PaperEngine {
           pairs,
         },
         B: {
-          cfg: B_CFG,
+          cfg: this.bCfg,
           equity: roundDec(eqB, 4),
           unrealizedUsd: roundDec(bookUnreal(bkB, this.specs, this.quotes), 4),
           realizedUsd: roundDec(bkB.realized, 4),
@@ -569,6 +576,17 @@ export class V2PaperEngine {
     };
   }
 
+  marketSnapshot() {
+    const bars1d = {};
+    for (const s of SYMBOLS) bars1d[s] = resample1d(this.c4[s] || []);
+    return {
+      quotes: this.quotes || {},
+      bars4h: this.c4 || {},
+      bars1d,
+      specs: this.specs || {},
+    };
+  }
+
   async step({ nowMs = Date.now() } = {}) {
     if (!this.specs || !this.state) {
       await this.warmup(nowMs);
@@ -589,7 +607,7 @@ export class V2PaperEngine {
         c4Close[s] = (this.c4[s] || []).map((r) => [r[0] + H4_MS, r[1], r[2], r[3], r[4]]);
       }
       const eqC = bookEquity(this.state.books.C, this.specs, this.quotes);
-      const { targets } = sleeveCSlice(this.state.c_state, this.state.books.C, c4Close, this.specs, eqC, C_CFG);
+      const { targets } = sleeveCSlice(this.state.c_state, this.state.books.C, c4Close, this.specs, eqC, this.cCfg);
       if (targets) {
         for (const [sym, tg] of Object.entries(targets)) {
           execute(this.state.books.C, "C", sym, tg, this.specs, this.quotes, "sleeve_c_4h", nowMs, latest4, sink);
@@ -604,7 +622,7 @@ export class V2PaperEngine {
       const d1 = {};
       for (const s of SYMBOLS) d1[s] = resample1d(this.c4[s] || []);
       const eqB = bookEquity(this.state.books.B, this.specs, this.quotes);
-      const { targets } = sleeveBSlice(this.state.b_state, this.state.books.B, d1, this.specs, eqB, B_CFG);
+      const { targets } = sleeveBSlice(this.state.b_state, this.state.books.B, d1, this.specs, eqB, this.bCfg);
       for (const [sym, tg] of Object.entries(targets)) {
         execute(this.state.books.B, "B", sym, tg, this.specs, this.quotes, "sleeve_b_1d", nowMs, latest1, sink);
       }
