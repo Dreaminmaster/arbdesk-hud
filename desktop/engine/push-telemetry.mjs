@@ -5,7 +5,7 @@ import { ensureDataDir, resolveDataDir } from "./lib/paths.mjs";
 const folder = ensureDataDir(resolveDataDir());
 const envPath = join(folder, "telemetry.env");
 const statusPath = join(folder, "live-okx-status.json");
-const INTERVAL_MS = 15_000;
+const INTERVAL_MS = 60_000;
 const MAX_AGE_MS = 90_000;
 
 function loadEnv() {

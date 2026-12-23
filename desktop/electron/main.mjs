@@ -4,6 +4,14 @@ import {existsSync,mkdirSync,readFileSync,writeFileSync,unlinkSync} from 'node:f
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {homedir} from 'node:os';
+import {
+  bundledEngineDir as bundledEngineDirFromRoot,
+  engineInfo,
+  ensureBundledNodeModules,
+  resolveActiveEngineDir,
+  resolveEngineLaunch,
+  waitForEngineReady,
+} from './engine-runtime.mjs';
 
 const __dirname=dirname(fileURLToPath(import.meta.url));
 
@@ -17,8 +25,16 @@ function resourceRoot(){
   return app.isPackaged?process.resourcesPath:join(__dirname,'..');
 }
 
-function engineEntry(){
-  return join(resourceRoot(),'engine','server.mjs');
+function bundledEngineDir(){
+  return bundledEngineDirFromRoot(resourceRoot());
+}
+
+function activeEngineDir(){
+  return resolveActiveEngineDir({
+    envEngineDir:process.env.ARBDESK_ENGINE_DIR,
+    dataDir:dataDir(),
+    resourceRoot:resourceRoot(),
+  });
 }
 
 function uiDir(){
@@ -33,56 +49,34 @@ let mainWindow=null;
 let engineProc=null;
 let engineUrl='';
 let quitting=false;
+let resolvedActiveEngineDir='';
+let resolvedBundledEngineDir='';
 
 function logEngine(chunk){
   const text=chunk.toString();
   process.stdout.write(text);
 }
 
-async function waitForReady(proc,timeoutMs=20000){
-  const started=Date.now();
-  let buf='';
-  return await new Promise((resolve,reject)=>{
-    const onData=(chunk)=>{
-      buf+=chunk.toString();
-      const match=buf.match(/ARBDESK_READY\s+(http:\/\/127\.0\.0\.1:\d+)/);
-      if(match){
-        cleanup();
-        resolve(match[1]);
-      }
-    };
-    const onExit=(code)=>{
-      cleanup();
-      reject(new Error('engine exited '+code+'\n'+buf));
-    };
-    const timer=setTimeout(()=>{
-      cleanup();
-      reject(new Error('engine start timeout\n'+buf));
-    },timeoutMs);
-    function cleanup(){
-      clearTimeout(timer);
-      proc.stdout?.off('data',onData);
-      proc.off('exit',onExit);
-    }
-    proc.stdout?.on('data',onData);
-    proc.on('exit',onExit);
-    if(Date.now()-started>timeoutMs)onExit('timeout');
-  });
-}
-
 async function startEngine(){
   mkdirSync(dataDir(),{recursive:true});
-  const entry=engineEntry();
-  if(!existsSync(entry))throw new Error('engine missing: '+entry);
-  engineProc=spawn(process.execPath,[entry],{
-    cwd:dirname(entry),
-    env:{
-      ...process.env,
-      ELECTRON_RUN_AS_NODE:'1',
-      ARBDESK_DATA_DIR:dataDir(),
-      ARBDESK_UI_DIR:uiDir(),
-      ARBDESK_PORT:process.env.ARBDESK_PORT||'0',
-    },
+  resolvedBundledEngineDir=bundledEngineDir();
+  resolvedActiveEngineDir=activeEngineDir();
+  const launch=resolveEngineLaunch({
+    activeEngineDir:resolvedActiveEngineDir,
+    bundledDir:resolvedBundledEngineDir,
+    dataDir:dataDir(),
+    uiDir:uiDir(),
+    port:process.env.ARBDESK_PORT||'0',
+    execPath:process.execPath,
+    baseEnv:process.env,
+  });
+  if(launch.defaultNode){
+    if(!existsSync(launch.entry))throw new Error('engine missing: '+launch.entry);
+    ensureBundledNodeModules(resolvedActiveEngineDir,resolvedBundledEngineDir);
+  }
+  engineProc=spawn(launch.command,launch.args,{
+    cwd:launch.cwd,
+    env:launch.env,
     stdio:['ignore','pipe','pipe'],
   });
   engineProc.stdout.on('data',logEngine);
@@ -93,7 +87,10 @@ async function startEngine(){
       dialog.showErrorBox('ArbDesk','本地引擎已退出 ('+code+')');
     }
   });
-  engineUrl=await waitForReady(engineProc);
+  engineUrl=await waitForEngineReady(engineProc,{
+    readyPattern:launch.readyPattern,
+    url:launch.url,
+  });
 }
 
 async function stopEngine(){
@@ -147,6 +144,11 @@ ipcMain.handle('arbdesk:open-data-dir',async()=>{
   mkdirSync(dataDir(),{recursive:true});
   await shell.openPath(dataDir());
   return {ok:true,dataDir:dataDir()};
+});
+ipcMain.handle('arbdesk:engine-info',async()=>{
+  const bundled=resolvedBundledEngineDir||bundledEngineDir();
+  const active=resolvedActiveEngineDir||activeEngineDir();
+  return engineInfo({activeEngineDir:active,bundledEngineDir:bundled,dataDir:dataDir()});
 });
 ipcMain.handle('arbdesk:save-credentials',async(_e,payload)=>{
   if(!safeStorage.isEncryptionAvailable())throw new Error('本机无法加密保存');
