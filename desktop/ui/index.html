@@ -13,66 +13,108 @@
     <div class="shell">
       <header class="topbar">
         <div class="brand">
-          <img src="/mark.svg" alt="" width="26" height="26" />
-          <div>
-            <div class="brand-name">ArbDesk</div>
-            <div class="brand-sub">交易工作台</div>
-          </div>
+          <img src="/mark.svg" alt="" width="22" height="22" />
+          <div class="brand-name">ArbDesk</div>
         </div>
+        <nav class="nav-tabs">
+          <button class="nav-item active" data-view="desk" type="button">交易工作台</button>
+          <button class="nav-item" data-view="strategy" type="button">策略引擎</button>
+          <button class="nav-item" data-view="accounts" type="button">账户与配置</button>
+        </nav>
         <div class="status-cluster">
           <span id="mode-badge" class="badge">未连接</span>
-          <span id="venue-line" class="venue-line">—</span>
           <span id="run-line" class="run-line">待机</span>
+          <span id="venue-line" class="venue-line">—</span>
+          <span id="latency-line" class="latency-line mono">— ms</span>
         </div>
-        <div class="kpis">
-          <div class="kpi">
-            <div class="kpi-label">可用余额</div>
-            <div class="kpi-value mono" id="kpi-balance">—</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">当前交易金额</div>
-            <div class="kpi-value mono" id="kpi-exposure">—</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">净盈亏</div>
-            <div class="kpi-value mono" id="kpi-pnl">—</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">活跃持仓</div>
-            <div class="kpi-value mono" id="kpi-positions">0</div>
-          </div>
-          <div class="kpi">
-            <div class="kpi-label">活跃路径</div>
-            <div class="kpi-value mono" id="kpi-routes">0</div>
-          </div>
-        </div>
+        <div class="topbar-spacer"></div>
         <div class="controls">
           <button id="btn-run" class="btn primary" type="button">启动</button>
           <button id="btn-live" class="btn" type="button">实盘</button>
-          <button id="btn-kill" class="btn danger" type="button">紧急停止</button>
+          <button id="btn-kill" class="btn danger" type="button">停止</button>
         </div>
       </header>
 
-      <div class="workspace">
-        <nav class="sidebar">
-          <button class="nav-item active" data-view="desk" type="button">交易工作台</button>
-          <button class="nav-item" data-view="accounts" type="button">账户与连接</button>
-          <button class="nav-item" data-view="config" type="button">配置中心</button>
-          <div class="sidebar-foot">
-            <div class="muted" id="scan-line">扫描 —</div>
-            <div class="muted mono" id="clock-line">—</div>
-          </div>
-        </nav>
+      <div class="kpi-strip">
+        <div class="kpi">
+          <div class="kpi-label">可用余额</div>
+          <div class="kpi-value mono" id="kpi-balance">—</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">当前交易金额</div>
+          <div class="kpi-value mono" id="kpi-exposure">—</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">净盈亏</div>
+          <div class="kpi-value mono" id="kpi-pnl">—</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">活跃持仓</div>
+          <div class="kpi-value mono" id="kpi-positions">0</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">活跃路径</div>
+          <div class="kpi-value mono" id="kpi-routes">0</div>
+        </div>
+        <div class="kpi-meta">
+          <span class="muted" id="scan-line">扫描 —</span>
+          <span class="muted mono" id="clock-line">—</span>
+        </div>
+      </div>
 
+      <div class="workspace">
         <main class="main">
           <section id="view-desk" class="view active">
-            <div class="chart-split">
+            <div class="hero-grid">
               <div class="panel chart-panel">
                 <div class="panel-head chart-head">
-                  <div class="chart-tabs">
-                    <button class="chart-tab active" data-chart="pnl" type="button">收益走势 &amp; K 线</button>
-                    <button class="chart-tab" data-chart="market" type="button">标的实时行情 K 线</button>
+                  <div class="mkt-ident">
+                    <select id="symbol-switch" class="symbol-switch"></select>
+                    <div class="mkt-last">
+                      <b id="mkt-last" class="mono">—</b>
+                      <span id="mkt-chg" class="mono muted">USDT</span>
+                    </div>
                   </div>
+                  <div class="tf-group" id="mkt-tfs">
+                    <button class="tf-btn" data-mkt-tf="5m" type="button">5m</button>
+                    <button class="tf-btn active" data-mkt-tf="15m" type="button">15m</button>
+                    <button class="tf-btn" data-mkt-tf="1h" type="button">1H</button>
+                    <button class="tf-btn" data-mkt-tf="4h" type="button">4H</button>
+                    <button class="tf-btn" data-mkt-tf="1d" type="button">1D</button>
+                  </div>
+                </div>
+                <div class="chart-legend mono" id="mkt-legend">
+                  <span>现价 <b id="mkt-lg-last">—</b></span>
+                  <span>资金费 <b id="mkt-lg-funding">—</b></span>
+                  <span>基差 <b id="mkt-lg-spread">—</b></span>
+                  <span>成交量 <b id="mkt-lg-vol">—</b></span>
+                </div>
+                <div id="chart-root" class="chart-root"></div>
+              </div>
+
+              <div class="panel depth-panel">
+                <div class="panel-head">
+                  <h2 id="depth-symbol">—</h2>
+                  <span class="muted">24 档盘口</span>
+                </div>
+                <div class="depth-stats mono">
+                  <div class="kv"><span>现货</span><b id="depth-spot">—</b></div>
+                  <div class="kv"><span>标记</span><b id="depth-mark">—</b></div>
+                  <div class="kv"><span>基差</span><b id="depth-spread">—</b></div>
+                  <div class="kv"><span>资金费</span><b id="depth-funding">—</b></div>
+                  <div class="kv"><span>年化</span><b id="depth-apr">—</b></div>
+                </div>
+                <div class="ladder-head mono">
+                  <span>价格</span><span>数量</span><span>名义 USDT</span>
+                </div>
+                <div class="depth-ladder" id="depth-ladder"></div>
+              </div>
+            </div>
+
+            <div class="perf-grid">
+              <div class="panel pnl-card">
+                <div class="panel-head chart-head">
+                  <h2>收益表现</h2>
                   <div class="tf-group" id="pnl-tfs">
                     <button class="tf-btn active" data-pnl-tf="1h" type="button">1H</button>
                     <button class="tf-btn" data-pnl-tf="4h" type="button">4H</button>
@@ -84,45 +126,46 @@
                     <button class="tf-btn" data-pnl-series="candles" type="button">收益 K 线</button>
                     <button class="tf-btn" data-pnl-series="both" type="button">叠加</button>
                   </div>
-                  <div class="tf-group hidden" id="mkt-tfs">
-                    <button class="tf-btn" data-mkt-tf="5m" type="button">5m</button>
-                    <button class="tf-btn active" data-mkt-tf="15m" type="button">15m</button>
-                    <button class="tf-btn" data-mkt-tf="1h" type="button">1H</button>
-                    <button class="tf-btn" data-mkt-tf="4h" type="button">4H</button>
-                    <button class="tf-btn" data-mkt-tf="1d" type="button">1D</button>
-                  </div>
                 </div>
-                <div class="chart-legend mono" id="chart-legend">
+                <div class="pnl-metrics mono">
+                  <div class="metric"><span>净盈亏</span><b id="pnl-net">—</b></div>
+                  <div class="metric"><span>最大回撤</span><b id="pnl-dd">—</b></div>
+                  <div class="metric"><span>胜率</span><b id="pnl-win">—</b></div>
+                  <div class="metric"><span>资金费</span><b id="pnl-funding">—</b></div>
+                  <div class="metric"><span>手续费</span><b id="pnl-fees">—</b></div>
+                </div>
+                <div class="chart-legend mono hidden" id="chart-legend">
                   <span><span id="lg-net-k">净盈亏</span> <b id="lg-net">—</b></span>
                   <span><span id="lg-funding-k">资金费</span> <b id="lg-funding">—</b></span>
                   <span><span id="lg-fees-k">手续费</span> <b id="lg-fees">—</b></span>
                   <span><span id="lg-dd-k">回撤</span> <b id="lg-dd">—</b></span>
                 </div>
-                <div id="chart-root" class="chart-root"></div>
+                <div id="pnl-chart-root" class="pnl-chart-root"></div>
               </div>
 
-              <div class="panel depth-panel">
+              <div class="panel v2-card">
                 <div class="panel-head">
-                  <h2 id="depth-symbol">BTC/USDT</h2>
-                  <select id="symbol-switch" class="symbol-switch"></select>
+                  <h2>v2 策略引擎</h2>
+                  <span id="v2-mode-badge" class="badge paper">PAPER</span>
                 </div>
-                <div class="depth-stats mono">
-                  <div class="kv"><span>现货</span><b id="depth-spot">—</b></div>
-                  <div class="kv"><span>标记</span><b id="depth-mark">—</b></div>
-                  <div class="kv"><span>基差</span><b id="depth-spread">—</b></div>
-                  <div class="kv"><span>资金费</span><b id="depth-funding">—</b></div>
-                  <div class="kv"><span>年化</span><b id="depth-apr">—</b></div>
-                </div>
-                <div class="depth-ladder" id="depth-ladder"></div>
+                <div id="v2-desk-panel" class="v2-panel"></div>
               </div>
             </div>
 
-            <div class="panel">
+            <div class="panel blotter">
               <div class="panel-head">
-                <h2>持仓与实时金额</h2>
-                <span class="muted mono" id="pos-count">0</span>
+                <div class="blotter-tabs">
+                  <button class="blotter-tab active" data-blotter="positions" type="button">持仓 <span class="muted mono" id="pos-count">0</span></button>
+                  <button class="blotter-tab" data-blotter="routes" type="button">路径</button>
+                  <button class="blotter-tab" data-blotter="jobs" type="button">执行流水</button>
+                </div>
+                <div class="filters" id="route-filters">
+                  <select id="route-strategy"></select>
+                  <input id="route-search" type="search" placeholder="币对 / 路径" />
+                  <button id="btn-csv" class="btn ghost" type="button">导出 CSV</button>
+                </div>
               </div>
-              <div class="table-wrap positions-wrap">
+              <div class="table-wrap positions-wrap" id="blotter-positions">
                 <table>
                   <thead>
                     <tr>
@@ -140,17 +183,7 @@
                   <tbody id="positions-body"></tbody>
                 </table>
               </div>
-            </div>
-
-            <div class="panel">
-              <div class="panel-head">
-                <h2>实时套利路径</h2>
-                <div class="filters">
-                  <select id="route-strategy"></select>
-                  <input id="route-search" type="search" placeholder="币对 / 路径" />
-                </div>
-              </div>
-              <div class="table-wrap tall">
+              <div class="table-wrap tall hidden" id="blotter-routes">
                 <table>
                   <thead>
                     <tr>
@@ -167,14 +200,7 @@
                   <tbody id="routes-body"></tbody>
                 </table>
               </div>
-            </div>
-
-            <div class="panel">
-              <div class="panel-head">
-                <h2>执行流水</h2>
-                <button id="btn-csv" class="btn ghost" type="button">导出 CSV</button>
-              </div>
-              <div class="table-wrap">
+              <div class="table-wrap hidden" id="blotter-jobs">
                 <table>
                   <thead>
                     <tr>
@@ -193,35 +219,46 @@
             </div>
           </section>
 
-          <section id="view-accounts" class="view">
+          <section id="view-strategy" class="view">
             <div class="panel">
-              <div class="panel-head"><h2>已连接交易所</h2></div>
-              <div id="venue-cards" class="cards"></div>
-            </div>
-            <div class="split">
-              <div class="panel">
-                <div class="panel-head"><h2>云端看板</h2></div>
-                <div class="stack" id="telemetry-box"></div>
+              <div class="panel-head">
+                <h2>v2 策略引擎</h2>
+                <span id="v2-mode-badge-full" class="badge paper">PAPER</span>
               </div>
-              <div class="panel">
-                <div class="panel-head"><h2>本地数据</h2></div>
-                <div class="stack">
-                  <div class="kv"><span>目录</span><code id="data-dir">—</code></div>
-                  <div class="kv"><span>账本</span><code id="sqlite-path">—</code></div>
-                  <button id="btn-open-dir" class="btn" type="button">打开数据目录</button>
-                </div>
-              </div>
+              <div id="v2-full-panel" class="v2-panel v2-full"></div>
             </div>
           </section>
 
-          <section id="view-config" class="view">
+          <section id="view-accounts" class="view">
             <div class="subtabs">
-              <button class="subtab active" data-tab="access" type="button">接入与凭证</button>
+              <button class="subtab active" data-tab="venues" type="button">已连接交易所</button>
+              <button class="subtab" data-tab="access" type="button">接入与凭证</button>
               <button class="subtab" data-tab="strategy" type="button">策略与标的</button>
               <button class="subtab" data-tab="risk" type="button">风控与执行</button>
             </div>
 
-            <div id="tab-access" class="tab active panel">
+            <div id="tab-venues" class="tab active">
+              <div class="panel">
+                <div class="panel-head"><h2>已连接交易所</h2></div>
+                <div id="venue-cards" class="cards"></div>
+              </div>
+              <div class="split">
+                <div class="panel">
+                  <div class="panel-head"><h2>云端看板</h2></div>
+                  <div class="stack" id="telemetry-box"></div>
+                </div>
+                <div class="panel">
+                  <div class="panel-head"><h2>本地数据</h2></div>
+                  <div class="stack">
+                    <div class="kv"><span>目录</span><code id="data-dir">—</code></div>
+                    <div class="kv"><span>账本</span><code id="sqlite-path">—</code></div>
+                    <button id="btn-open-dir" class="btn" type="button">打开数据目录</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="tab-access" class="tab panel">
               <div class="form-grid">
                 <label>运行模式
                   <select id="cfg-mode">
