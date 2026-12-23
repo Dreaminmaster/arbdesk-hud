@@ -9,3 +9,9 @@ contextBridge.exposeInMainWorld('arbdeskDesktop',{
   platform:process.platform,
   isMac:process.platform==='darwin',
 });
+
+contextBridge.exposeInMainWorld('arbdesk',{
+  openStrategiesDir:()=>ipcRenderer.invoke('arbdesk:open-strategies-dir'),
+  pickStrategyFile:()=>ipcRenderer.invoke('arbdesk:pick-strategy-file'),
+  exportStrategyFile:(payload)=>ipcRenderer.invoke('arbdesk:export-strategy-file',payload),
+});

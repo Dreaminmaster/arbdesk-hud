@@ -39,6 +39,54 @@ const OKX_PRESET = {
 };
 
 const desktop = window.arbdeskDesktop || null;
+const cartridgeBridge = window.arbdesk || null;
+const KIND_LABEL = {
+  "funding-arb": "期现套利",
+  "stat-arb": "统计套利",
+  "trend-1d": "趋势突破",
+  custom: "自定义",
+};
+const BUILTIN_FALLBACK = [
+  {
+    schemaVersion: 1, id: "v1-funding-arb", name: "OKX 期现资金费套利", version: "1.0.0",
+    kind: "funding-arb", builtin: true, entry: null, enabled: true, mode: "live", allocationUsd: 400,
+    risk: { maxLeverage: 1.0, stopLossPct: 2.5, maxDrawdownPct: 8.0, nativeStopLoss: true },
+    params: { minBps: 5, exitBps: 2, hours: 168 },
+    paramSchema: [
+      { key: "minBps", label: "入场阈值 minBps", type: "number", min: 1, max: 40, step: 1 },
+      { key: "exitBps", label: "平仓阈值 exitBps", type: "number", min: 0, max: 20, step: 1 },
+      { key: "hours", label: "持仓小时数", type: "number", min: 1, max: 720, step: 1 },
+    ],
+  },
+  {
+    schemaVersion: 1, id: "v2-stat-arb-6pair", name: "OKX 4H 配对统计套利", version: "2.0.0",
+    kind: "stat-arb", builtin: true, entry: null, enabled: true, mode: "paper", allocationUsd: 500,
+    risk: { maxLeverage: 1.0, stopLossPct: 3.5, maxDrawdownPct: 10.0, nativeStopLoss: true },
+    params: { lookbackBars: 180, zEntry: 2.0, zExit: 0.3, zStop: 3.8, cooldownBars: 6, pairBudgetFrac: 0.25 },
+    paramSchema: [
+      { key: "lookbackBars", label: "回看 K 线", type: "number", min: 40, max: 360, step: 1 },
+      { key: "zEntry", label: "入场 Z 阈值", type: "number", min: 1.0, max: 4.0, step: 0.1 },
+      { key: "zExit", label: "出场 Z 阈值", type: "number", min: 0.1, max: 1.5, step: 0.1 },
+      { key: "zStop", label: "止损 Z 阈值", type: "number", min: 2.0, max: 6.0, step: 0.1 },
+      { key: "cooldownBars", label: "冷却 K 线", type: "number", min: 0, max: 24, step: 1 },
+      { key: "pairBudgetFrac", label: "单对预算占比", type: "number", min: 0.05, max: 0.5, step: 0.05 },
+    ],
+  },
+  {
+    schemaVersion: 1, id: "v2-trend-1d", name: "OKX 1D 趋势突破", version: "2.0.0",
+    kind: "trend-1d", builtin: true, entry: null, enabled: true, mode: "paper", allocationUsd: 500,
+    risk: { maxLeverage: 1.0, stopLossPct: 4.0, maxDrawdownPct: 12.0, nativeStopLoss: true },
+    params: { entryN: 20, exitN: 10, atrN: 14, atrMult: 3.0, volN: 20, targetPortVol: 0.125 },
+    paramSchema: [
+      { key: "entryN", label: "入场通道", type: "number", min: 10, max: 55, step: 1 },
+      { key: "exitN", label: "出场通道", type: "number", min: 5, max: 30, step: 1 },
+      { key: "atrN", label: "ATR 周期", type: "number", min: 7, max: 28, step: 1 },
+      { key: "atrMult", label: "ATR 倍数", type: "number", min: 1.5, max: 5, step: 0.1 },
+      { key: "volN", label: "波动回看", type: "number", min: 10, max: 40, step: 1 },
+      { key: "targetPortVol", label: "目标组合波动", type: "number", min: 0.05, max: 0.3, step: 0.005 },
+    ],
+  },
+];
 const state = {
   meta: null,
   snap: null,
@@ -62,6 +110,11 @@ const state = {
   depth: null,
   chart: null,
   pnlChart: null,
+  deck: { strategiesDir: "", totalAllocationUsd: 0, cartridges: [], source: "fallback" },
+  selectedCartridgeId: null,
+  deskSignalId: null,
+  inspectorDrafts: {},
+  inspectorFocus: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -111,6 +164,11 @@ function shortId(id) {
 function pnlClass(v) {
   if (!Number.isFinite(+v) || +v === 0) return "";
   return +v > 0 ? "up" : "down";
+}
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[ch]));
 }
 
 async function api(path, { method = "GET", body } = {}) {
@@ -205,7 +263,7 @@ function setView(view) {
   document.querySelectorAll(".nav-item").forEach((btn) => btn.classList.toggle("active", btn.dataset.view === view));
   document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === `view-${view}`));
   $("config-bar").classList.toggle("hidden", view !== "accounts");
-  if (view === "strategy") renderV2Panels();
+  if (view === "strategy") renderStrategyDeck();
   if (view === "accounts") renderAccounts();
 }
 
@@ -243,7 +301,7 @@ function renderHeader() {
   const link = snap?.link;
   $("run-line").textContent = !snap?.ready ? "连接中" : link === "down" || link === "recovering" ? "重连中" : (running ? "运行中" : "已暂停");
   $("btn-run").textContent = running ? "暂停" : "启动";
-  const v2 = snap?.v2?.ready ? snap.v2 : null;
+  const v2 = snap?.v2?.ready ? snap.v2 : (snap?.v2 || null);
   const bal = v2?.blended?.equity ?? availableBalance(snap);
   $("kpi-balance").textContent = snap ? usdt(bal) : "—";
   $("kpi-exposure").textContent = snap ? usdt(v2?.blended?.grossUsd ?? snap.risk?.totalExposureUsd) : "—";
@@ -251,7 +309,7 @@ function renderHeader() {
   $("kpi-pnl").textContent = snap ? usdt(pnl, 4) : "—";
   $("kpi-pnl").className = `kpi-value mono ${pnlClass(pnl)}`;
   $("kpi-positions").textContent = String((v2?.openPositions || snap?.positions || []).length);
-  $("kpi-routes").textContent = String(v2 ? Object.keys(v2.pairs || {}).length : (snap?.routeCount || 0));
+  $("kpi-routes").textContent = String(v2?.pairs ? Object.keys(v2.pairs || {}).length : (snap?.routeCount || 0));
   $("scan-line").textContent = snap ? `扫描 ${snap.scans || 0} · ${snap.elapsed || 0} ms` : "扫描 —";
   $("clock-line").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
 }
@@ -261,7 +319,7 @@ function emptyRow(cols, text) {
 }
 
 function renderPositions() {
-  const v2rows = (state.snap?.mode === "paper" && state.snap?.v2?.ready) ? (state.snap.v2.openPositions || []) : null;
+  const v2rows = state.snap?.v2?.ready ? (state.snap.v2.openPositions || []) : null;
   if (v2rows) {
     $("pos-count").textContent = String(v2rows.length);
     $("positions-body").innerHTML = v2rows.length ? v2rows.map((p) => {
@@ -402,70 +460,516 @@ function v2ModeBadge() {
   return { text: "DEMO", cls: "demo" };
 }
 
-function renderV2Markup({ full = false } = {}) {
-  const v2 = state.snap?.v2 || state.meta?.v2 || {};
-  const pairs = v2.pairs || {};
-  const keys = Object.keys(pairs);
-  const pairRows = (keys.length ? keys : ["ETH/BTC", "SOL/ETH", "ARB/OP", "LTC/BCH", "AAVE/UNI", "AVAX/NEAR"]).map((key) => {
-    const row = pairs[key] || {};
+function emptyRuntime() {
+  return {
+    status: "idle", equityUsd: null, netPnlUsd: null, returnPct: null, drawdownPct: null,
+    openPositionsCount: 0, fills: 0, lastEvalAt: null,
+    protection: { nativeSlActive: false, lastReconcileAt: null, repairedCount: 0 },
+    signals: {},
+  };
+}
+
+function inferParamField(key, value) {
+  if (typeof value === "boolean") return { key, label: key, type: "boolean" };
+  if (typeof value === "number") return { key, label: key, type: "number", step: Number.isInteger(value) ? 1 : 0.1 };
+  if (Array.isArray(value)) return { key, label: key, type: "string" };
+  return { key, label: key, type: "string" };
+}
+
+function paramFieldsFor(cartridge) {
+  const schema = Array.isArray(cartridge?.paramSchema) ? cartridge.paramSchema.filter((row) => row?.key) : [];
+  const seen = new Set(schema.map((row) => row.key));
+  const extras = Object.keys(cartridge?.params || {}).filter((key) => !seen.has(key)).map((key) => inferParamField(key, cartridge.params[key]));
+  return [...schema, ...extras];
+}
+
+function breakoutTone(breakout) {
+  const text = String(breakout || "").toLowerCase();
+  if (text === "long_breakout" || text.includes("long_breakout")) return "up";
+  if (text === "short_breakout" || text.includes("short_breakout")) return "down";
+  return "";
+}
+
+function pairSignalRows(signals, v2) {
+  if (Array.isArray(signals)) {
+    return signals.map((row) => ({
+      key: row.pair || row.key || row.symbol || "—",
+      z: row.z, beta: row.beta, dir: row.dir,
+    }));
+  }
+  const pairs = signals?.pairs || (signals && !signals.breakouts && !signals.symbols && Object.values(signals).some((v) => v && typeof v === "object" && "z" in v) ? signals : null) || v2?.pairs || {};
+  return Object.entries(pairs).map(([key, row]) => ({ key, z: row?.z, beta: row?.beta, dir: row?.dir }));
+}
+
+function trendSignalRows(signals, v2) {
+  if (Array.isArray(signals)) {
+    return signals.map((row) => ({
+      symbol: row.symbol || row.s || "—",
+      breakout: row.breakout || "inside",
+      dir: row.dir || 0,
+    }));
+  }
+  if (signals?.breakouts && Array.isArray(signals.breakouts)) return trendSignalRows(signals.breakouts, v2);
+  const symbols = signals?.symbols || signals;
+  if (symbols && typeof symbols === "object" && !Array.isArray(symbols) && Object.values(symbols).some((v) => v && typeof v === "object" && "breakout" in v)) {
+    return Object.entries(symbols).map(([symbol, row]) => ({ symbol, breakout: row.breakout || "inside", dir: row.dir || 0 }));
+  }
+  const sleeve = v2?.sleeves?.B?.symbols;
+  if (sleeve) return Object.entries(sleeve).map(([symbol, row]) => ({ symbol, breakout: row.breakout || "inside", dir: row.dir || 0 }));
+  return (v2?.bBreakouts || []).map((row) => ({ symbol: row.symbol, breakout: row.breakout, dir: row.dir || 0 }));
+}
+
+function renderStatArbSignals(cartridge) {
+  const rows = pairSignalRows(cartridge?.runtime?.signals, state.snap?.v2);
+  const list = rows.length ? rows : ["ETH/BTC", "SOL/ETH", "ARB/OP", "LTC/BCH", "AAVE/UNI", "AVAX/NEAR"].map((key) => ({ key }));
+  return list.map((row) => {
     const dir = dirLabel(row.dir);
     return `<div class="v2-pair">
-      <span class="name">${key}</span>
+      <span class="name">${esc(row.key)}</span>
       ${zGauge(row.z)}
       <span class="mono ${pnlClass(row.z)}">${row.z == null ? "—" : num(row.z, 2)}</span>
       <span class="mono muted">${row.beta == null ? "—" : num(row.beta, 2)}</span>
       <span class="dir-badge ${dir.cls}">${dir.text}</span>
     </div>`;
   }).join("");
-  const breakoutTone = (breakout, dir) => {
-    const text = String(breakout || "").toLowerCase();
-    if (text.includes("long") || text.includes("up") || +dir > 0) return "up";
-    if (text.includes("short") || text.includes("down") || +dir < 0) return "down";
-    return "";
-  };
-  const breakouts = v2.bBreakouts || [];
-  const chips = breakouts.length ? breakouts.map((b) => {
-    const tone = breakoutTone(b.breakout, b.dir);
-    return `<span class="bo-chip ${tone}">${pairOf(b.symbol)} ${b.breakout || "—"}</span>`;
-  }).join("") : `<span class="muted">Sleeve B 暂无突破</span>`;
-  const sleeveB = Object.entries(v2.sleeves?.B?.symbols || {}).slice(0, 17).map(([sym, row]) => {
-    const tone = row.breakout && row.breakout !== "inside" ? breakoutTone(row.breakout, row.dir) : "";
-    return `<span class="bo-chip ${tone}">${sym.replace("-USDT-SWAP", "")} ${row.breakout || "inside"}</span>`;
-  }).join("") || chips;
-  if (full) {
-    return `<div class="v2-split">
-      <div class="v2-col">
-        <div class="v2-section-title">SLEEVE C · 6 对 Z-Score · ±2.0</div>
-        ${pairRows}
-        <div class="kv"><span>Sleeve C 权益</span><b class="mono">${usdt(v2.sleeves?.C?.equity, 2)}</b></div>
-      </div>
-      <div class="v2-col">
-        <div class="v2-section-title">SLEEVE B · 1D 趋势突破</div>
-        <div class="v2-breakouts">${sleeveB}</div>
-        <div class="kv"><span>Sleeve B 权益</span><b class="mono">${usdt(v2.sleeves?.B?.equity, 2)}</b></div>
-        <div class="kv"><span>合并权益</span><b class="mono">${usdt(v2.blended?.equity, 2)}</b></div>
-        <div class="kv"><span>合并盈亏</span><b class="mono ${pnlClass(v2.blended?.pnlUsd)}">${usdt(v2.blended?.pnlUsd, 4)}</b></div>
-      </div>
-    </div>`;
+}
+
+function renderTrendSignals(cartridge) {
+  const rows = trendSignalRows(cartridge?.runtime?.signals, state.snap?.v2);
+  if (!rows.length) return `<span class="muted">暂无突破信号</span>`;
+  return `<div class="v2-breakouts">${rows.map((row) => {
+    const tone = breakoutTone(row.breakout);
+    const label = String(row.symbol || "").replace("-USDT-SWAP", "");
+    return `<span class="bo-chip ${tone}">${esc(pairOf(label) || label)} ${esc(row.breakout || "inside")}</span>`;
+  }).join("")}</div>`;
+}
+
+function renderGenericSignals(cartridge) {
+  const signals = cartridge?.runtime?.signals;
+  if (signals == null || (typeof signals === "object" && !Object.keys(signals).length)) {
+    return `<div class="muted">暂无实时信号</div>`;
   }
-  return `
-    <div class="v2-section-title">SLEEVE C · 6 对 Z-Score · ±2.0</div>
-    ${pairRows}
-    <div class="v2-section-title">SLEEVE B · 1D 突破</div>
-    <div class="v2-breakouts">${chips}</div>
+  if (Array.isArray(signals)) {
+    const keys = [...new Set(signals.flatMap((row) => Object.keys(row || {})))].slice(0, 6);
+    return `<table class="signal-table"><thead><tr>${keys.map((k) => `<th>${esc(k)}</th>`).join("")}</tr></thead><tbody>
+      ${signals.map((row) => `<tr>${keys.map((k) => `<td>${esc(row?.[k] ?? "—")}</td>`).join("")}</tr>`).join("")}
+    </tbody></table>`;
+  }
+  if (typeof signals === "object") {
+    return Object.entries(signals).map(([key, value]) => {
+      const text = value && typeof value === "object" ? JSON.stringify(value) : String(value);
+      return `<div class="kv"><span>${esc(key)}</span><b class="mono">${esc(text)}</b></div>`;
+    }).join("");
+  }
+  return `<div class="kv"><span>signal</span><b class="mono">${esc(signals)}</b></div>`;
+}
+
+function renderCartridgeSignals(cartridge, { compact = false } = {}) {
+  if (!cartridge) return `<div class="muted">选择磁带查看实时信号</div>`;
+  if (cartridge.kind === "stat-arb") {
+    const body = renderStatArbSignals(cartridge);
+    return `<div class="v2-section-title">Z-Score · ±2.0</div>${compact ? `<div class="desk-z-grid">${body}</div>` : body}`;
+  }
+  if (cartridge.kind === "trend-1d") {
+    return `<div class="v2-section-title">1D 突破</div>${renderTrendSignals(cartridge)}`;
+  }
+  return renderGenericSignals(cartridge);
+}
+
+function protectionMarkup(runtime) {
+  const prot = runtime?.protection || {};
+  const on = !!prot.nativeSlActive;
+  const recon = prot.lastReconcileAt ? ts(prot.lastReconcileAt) : "";
+  const repaired = Number.isFinite(+prot.repairedCount) ? ` · 修复 ${prot.repairedCount}` : "";
+  return `<span class="protect-badge ${on ? "on" : ""}"><i class="dot"></i>原生止损${recon ? ` · ${esc(recon)}` : ""}${esc(repaired)}</span>`;
+}
+
+function runtimeOf(cartridge) {
+  return { ...emptyRuntime(), ...(cartridge?.runtime || {}), protection: { ...emptyRuntime().protection, ...(cartridge?.runtime?.protection || {}) } };
+}
+
+function synthesizeFallbackDeck() {
+  const snap = state.snap || {};
+  const v2 = snap.v2 || state.meta?.v2 || {};
+  const incoming = Array.isArray(snap.cartridges) ? snap.cartridges : (Array.isArray(state.meta?.cartridges) ? state.meta.cartridges : null);
+  if (incoming?.length) {
+    return {
+      strategiesDir: snap.strategiesDir || "",
+      totalAllocationUsd: incoming.reduce((sum, row) => sum + (+row.allocationUsd || 0), 0),
+      cartridges: incoming,
+      source: "state",
+    };
+  }
+  const deskMode = snap.mode === "live" ? "live" : "paper";
+  const cartridges = BUILTIN_FALLBACK.map((base) => {
+    const runtime = emptyRuntime();
+    if (base.kind === "stat-arb") {
+      runtime.signals = v2.pairs || {};
+      runtime.equityUsd = v2.sleeves?.C?.equity ?? null;
+      runtime.netPnlUsd = v2.sleeves?.C?.pnlUsd ?? null;
+      runtime.openPositionsCount = (v2.openPositions || []).filter((p) => p.sleeve === "C").length;
+      runtime.status = v2.ready ? "running" : "idle";
+    } else if (base.kind === "trend-1d") {
+      runtime.signals = v2.sleeves?.B?.symbols || v2.bBreakouts || [];
+      runtime.equityUsd = v2.sleeves?.B?.equity ?? null;
+      runtime.netPnlUsd = v2.sleeves?.B?.pnlUsd ?? null;
+      runtime.openPositionsCount = (v2.openPositions || []).filter((p) => p.sleeve === "B").length;
+      runtime.status = v2.ready ? "running" : "idle";
+      runtime.protection = { nativeSlActive: !!v2.ready, lastReconcileAt: v2.updatedUtc || null, repairedCount: 0 };
+    } else {
+      runtime.equityUsd = v2.blended?.equity ?? null;
+      runtime.netPnlUsd = snap.risk?.dailyPnl ?? v2.blended?.pnlUsd ?? null;
+      runtime.openPositionsCount = (snap.positions || []).length;
+      runtime.status = snap.running ? "running" : "idle";
+      runtime.signals = {
+        exposureUsd: snap.risk?.totalExposureUsd ?? null,
+        dailyPnl: snap.risk?.dailyPnl ?? null,
+        routes: snap.routeCount ?? 0,
+      };
+    }
+    if (runtime.equityUsd != null && runtime.netPnlUsd != null && +base.allocationUsd) {
+      runtime.returnPct = (+runtime.netPnlUsd / +base.allocationUsd) * 100;
+    }
+    return {
+      ...base,
+      mode: base.id === "v1-funding-arb" ? deskMode : (base.mode || deskMode),
+      runtime,
+    };
+  });
+  return {
+    strategiesDir: "",
+    totalAllocationUsd: cartridges.reduce((sum, row) => sum + (+row.allocationUsd || 0), 0),
+    cartridges,
+    source: "fallback",
+  };
+}
+
+function loadedCartridges() {
+  return state.deck?.cartridges || [];
+}
+
+function selectedCartridge() {
+  const rows = loadedCartridges();
+  return rows.find((row) => row.id === state.selectedCartridgeId) || rows[0] || null;
+}
+
+function deskSignalCartridge() {
+  const rows = loadedCartridges().filter((row) => row.enabled);
+  return rows.find((row) => row.id === state.deskSignalId) || rows[0] || loadedCartridges()[0] || null;
+}
+
+function applyDeckPayload(payload, source) {
+  const cartridges = Array.isArray(payload?.cartridges) ? payload.cartridges : [];
+  state.deck = {
+    strategiesDir: payload?.strategiesDir || "",
+    totalAllocationUsd: payload?.totalAllocationUsd ?? cartridges.reduce((sum, row) => sum + (+row.allocationUsd || 0), 0),
+    cartridges,
+    source,
+  };
+  if (!state.selectedCartridgeId || !cartridges.some((row) => row.id === state.selectedCartridgeId)) {
+    state.selectedCartridgeId = cartridges[0]?.id || null;
+  }
+  if (!state.deskSignalId || !cartridges.some((row) => row.id === state.deskSignalId)) {
+    state.deskSignalId = cartridges.find((row) => row.enabled)?.id || cartridges[0]?.id || null;
+  }
+}
+
+async function refreshStrategies() {
+  try {
+    const headers = { "X-ArbDesk": SESSION };
+    const res = await fetch("/api/strategies", { headers });
+    if (res.ok) {
+      const data = await res.json();
+      applyDeckPayload(data, "api");
+      return;
+    }
+  } catch {}
+  applyDeckPayload(synthesizeFallbackDeck(), "fallback");
+}
+
+function renderDeskCartridgePanel() {
+  const root = $("v2-desk-panel");
+  if (!root) return;
+  const rows = loadedCartridges();
+  const active = rows.filter((row) => row.enabled);
+  const selected = deskSignalCartridge();
+  const pills = (active.length ? active : rows).map((row) => {
+    const runtime = runtimeOf(row);
+    const selectedCls = selected?.id === row.id ? " selected" : "";
+    const mode = String(row.mode || "paper").toLowerCase() === "live" ? "live" : "paper";
+    return `<button class="active-pill${selectedCls}" data-desk-cart="${esc(row.id)}" type="button">
+      <span class="pill-name">${esc(row.name || row.id)}</span>
+      <span class="pill-meta">
+        <span class="badge ${mode}">${mode === "live" ? "LIVE" : "PAPER"}</span>
+        <span>${usdt(row.allocationUsd)}</span>
+        <span class="${pnlClass(runtime.netPnlUsd)}">${runtime.netPnlUsd == null ? "—" : usdt(runtime.netPnlUsd, 2)}</span>
+      </span>
+    </button>`;
+  }).join("") || `<span class="muted">暂无活跃磁带</span>`;
+  root.innerHTML = `
+    <div class="active-pills">${pills}</div>
+    <div class="desk-signal-block">${renderCartridgeSignals(selected, { compact: true })}</div>
   `;
 }
 
 function renderV2Panels() {
-  const badge = v2ModeBadge();
-  for (const id of ["v2-mode-badge", "v2-mode-badge-full"]) {
-    const el = $(id);
-    if (!el) continue;
-    el.textContent = badge.text;
-    el.className = `badge ${badge.cls}`;
+  renderDeskCartridgePanel();
+  if (state.view === "strategy") renderStrategyDeck();
+}
+
+function cartridgeCardMarkup(cart) {
+  const runtime = runtimeOf(cart);
+  const selected = cart.id === state.selectedCartridgeId ? " selected" : "";
+  const disabled = cart.enabled ? "" : " disabled";
+  const mode = String(cart.mode || "paper").toLowerCase() === "live" ? "live" : "paper";
+  const resetOrDelete = cart.builtin
+    ? `<button class="btn ghost" data-cart-reset="${esc(cart.id)}" type="button">恢复默认</button>`
+    : `<button class="btn ghost" data-cart-delete="${esc(cart.id)}" type="button">删除</button>`;
+  return `<article class="cart-card${selected}${disabled}" data-cart-id="${esc(cart.id)}">
+    <div class="cart-head">
+      <div class="cart-ident">
+        <div class="cart-name">${esc(cart.name || cart.id)}</div>
+        <div class="cart-meta">
+          <span class="cart-id">${esc(cart.id)} · v${esc(cart.version || "—")}</span>
+          <span class="kind-badge ${esc(cart.kind || "custom")}">${esc(KIND_LABEL[cart.kind] || "自定义")}</span>
+          <span class="src-badge ${cart.builtin ? "builtin" : "custom"}">${cart.builtin ? "出厂" : "自定义"}</span>
+          ${cart.entry ? `<span class="mjs-badge">.mjs</span>` : ""}
+        </div>
+      </div>
+      <div class="cart-controls">
+        <button class="toggle ${cart.enabled ? "on" : ""}" data-cart-enable="${esc(cart.id)}" type="button" aria-label="启用"><i></i></button>
+        <div class="mode-switch">
+          <button class="mode-opt paper ${mode === "paper" ? "on" : ""}" data-cart-mode="paper" data-cart-id="${esc(cart.id)}" type="button">模拟</button>
+          <button class="mode-opt live ${mode === "live" ? "on" : ""}" data-cart-mode="live" data-cart-id="${esc(cart.id)}" type="button">实盘</button>
+        </div>
+      </div>
+    </div>
+    <div class="cart-alloc"><span>分仓配额</span><b>${usdt(cart.allocationUsd)}</b></div>
+    <div class="runtime-strip">
+      <div class="metric"><span>权益 (USDT)</span><b>${runtime.equityUsd == null ? "—" : num(runtime.equityUsd, 2)}</b></div>
+      <div class="metric"><span>净盈亏 (USDT)</span><b class="${pnlClass(runtime.netPnlUsd)}">${runtime.netPnlUsd == null ? "—" : num(runtime.netPnlUsd, 2)}</b></div>
+      <div class="metric"><span>收益率</span><b class="${pnlClass(runtime.returnPct)}">${runtime.returnPct == null ? "—" : `${num(runtime.returnPct, 2)}%`}</b></div>
+      <div class="metric"><span>最大回撤</span><b>${runtime.drawdownPct == null ? "—" : `${num(runtime.drawdownPct, 2)}%`}</b></div>
+      <div class="metric"><span>持仓数</span><b>${runtime.openPositionsCount ?? 0}</b></div>
+    </div>
+    <div class="protect-row">${protectionMarkup(runtime)}</div>
+    <div class="cart-actions">
+      <button class="btn ghost" data-cart-clone="${esc(cart.id)}" type="button">克隆</button>
+      <button class="btn ghost" data-cart-export="${esc(cart.id)}" type="button">导出</button>
+      ${resetOrDelete}
+    </div>
+  </article>`;
+}
+
+function draftFor(cart) {
+  return state.inspectorDrafts[cart.id] || {
+    allocationUsd: cart.allocationUsd,
+    risk: { ...(cart.risk || {}) },
+    params: { ...(cart.params || {}) },
+    name: cart.name,
+  };
+}
+
+function renderParamControl(field, value) {
+  const key = esc(field.key);
+  const label = esc(field.label || field.key);
+  const type = field.type || (typeof value === "boolean" ? "boolean" : typeof value === "number" ? "number" : "string");
+  if (type === "boolean") {
+    return `<label class="param-row toggle-row">${label}
+      <input data-param="${key}" type="checkbox" ${value ? "checked" : ""} />
+    </label>`;
   }
-  if ($("v2-desk-panel")) $("v2-desk-panel").innerHTML = renderV2Markup({ full: false });
-  if ($("v2-full-panel")) $("v2-full-panel").innerHTML = renderV2Markup({ full: true });
+  if (type === "select" || Array.isArray(field.options)) {
+    const options = (field.options || []).map((opt) => {
+      const val = typeof opt === "object" ? opt.value : opt;
+      const text = typeof opt === "object" ? (opt.label || opt.value) : opt;
+      return `<option value="${esc(val)}" ${String(val) === String(value) ? "selected" : ""}>${esc(text)}</option>`;
+    }).join("");
+    return `<label class="param-row">${label}<select data-param="${key}">${options}</select></label>`;
+  }
+  if (type === "number") {
+    const min = field.min == null ? "" : ` min="${esc(field.min)}"`;
+    const max = field.max == null ? "" : ` max="${esc(field.max)}"`;
+    const step = field.step == null ? ` step="any"` : ` step="${esc(field.step)}"`;
+    return `<label class="param-row">${label}<input data-param="${key}" type="number"${min}${max}${step} value="${value == null ? "" : esc(value)}" /></label>`;
+  }
+  return `<label class="param-row">${label}<input data-param="${key}" type="text" value="${esc(value ?? "")}" /></label>`;
+}
+
+function renderInspector() {
+  const root = $("deck-inspector");
+  const title = $("inspector-title");
+  if (!root) return;
+  const cart = selectedCartridge();
+  if (!cart) {
+    if (title) title.textContent = "磁带检查器";
+    root.innerHTML = `<div class="empty">选择左侧磁带进行编辑</div>`;
+    return;
+  }
+  if (title) title.textContent = cart.name || cart.id;
+  if (state.inspectorFocus && root.contains(document.activeElement)) return;
+  const draft = draftFor(cart);
+  const risk = draft.risk || {};
+  const params = draft.params || {};
+  const fields = paramFieldsFor({ ...cart, params });
+  root.innerHTML = `
+    <div class="inspector-head-meta">
+      <span class="cart-id">${esc(cart.id)}</span>
+      <span class="kind-badge ${esc(cart.kind || "custom")}">${esc(KIND_LABEL[cart.kind] || "自定义")}</span>
+      <span class="src-badge ${cart.builtin ? "builtin" : "custom"}">${cart.builtin ? "出厂" : "自定义"}</span>
+      ${cart.entry ? `<span class="mjs-badge">${esc(cart.entry)}</span>` : ""}
+    </div>
+    <section class="inspector-section">
+      <h3>分仓与风控</h3>
+      <div class="inspector-grid">
+        <label>分仓配额 (USDT)<input id="insp-alloc" type="number" step="any" value="${draft.allocationUsd ?? ""}" /></label>
+        <label>最大杠杆<input id="insp-lev" type="number" step="0.1" value="${risk.maxLeverage ?? ""}" /></label>
+        <label>止损 (%)<input id="insp-sl" type="number" step="0.1" value="${risk.stopLossPct ?? ""}" /></label>
+        <label>最大回撤 (%)<input id="insp-dd" type="number" step="0.1" value="${risk.maxDrawdownPct ?? ""}" /></label>
+        <label class="check"><input id="insp-native-sl" type="checkbox" ${risk.nativeStopLoss ? "checked" : ""} />原生止损</label>
+      </div>
+    </section>
+    <section class="inspector-section">
+      <h3>策略参数</h3>
+      <div class="param-list">${fields.map((field) => renderParamControl(field, params[field.key])).join("") || `<div class="muted">无参数</div>`}</div>
+    </section>
+    <section class="inspector-section">
+      <h3>实时信号预览</h3>
+      ${renderCartridgeSignals(cart)}
+    </section>
+  `;
+}
+
+function renderStrategyDeck() {
+  const rows = loadedCartridges();
+  const enabled = rows.filter((row) => row.enabled);
+  const liveN = enabled.filter((row) => row.mode === "live").length;
+  const paperN = enabled.filter((row) => row.mode !== "live").length;
+  const pnl = rows.reduce((sum, row) => sum + (+runtimeOf(row).netPnlUsd || 0), 0);
+  if ($("deck-kpi-count")) $("deck-kpi-count").textContent = String(rows.length);
+  if ($("deck-kpi-running")) $("deck-kpi-running").textContent = `${enabled.length} · 实盘 ${liveN} / 模拟 ${paperN}`;
+  if ($("deck-kpi-alloc")) $("deck-kpi-alloc").textContent = usdt(state.deck.totalAllocationUsd);
+  if ($("deck-kpi-pnl")) {
+    $("deck-kpi-pnl").textContent = usdt(pnl, 2);
+    $("deck-kpi-pnl").className = `mono ${pnlClass(pnl)}`;
+  }
+  if ($("deck-dir-line")) $("deck-dir-line").textContent = state.deck.strategiesDir || "strategies";
+  if ($("deck-list")) $("deck-list").innerHTML = rows.map(cartridgeCardMarkup).join("") || `<div class="empty">暂无磁带</div>`;
+  renderInspector();
+}
+
+function readInspectorDraft(cart) {
+  if (!cart) return null;
+  const params = { ...(cart.params || {}) };
+  $("deck-inspector")?.querySelectorAll("[data-param]").forEach((el) => {
+    const key = el.dataset.param;
+    if (el.type === "checkbox") params[key] = !!el.checked;
+    else if (el.type === "number") params[key] = el.value === "" ? null : +el.value;
+    else params[key] = el.value;
+  });
+  return {
+    name: cart.name,
+    allocationUsd: $("insp-alloc") ? +$("insp-alloc").value : cart.allocationUsd,
+    risk: {
+      maxLeverage: $("insp-lev") ? +$("insp-lev").value : cart.risk?.maxLeverage,
+      stopLossPct: $("insp-sl") ? +$("insp-sl").value : cart.risk?.stopLossPct,
+      maxDrawdownPct: $("insp-dd") ? +$("insp-dd").value : cart.risk?.maxDrawdownPct,
+      nativeStopLoss: $("insp-native-sl") ? !!$("insp-native-sl").checked : !!cart.risk?.nativeStopLoss,
+    },
+    params,
+  };
+}
+
+function rememberInspectorDraft() {
+  const cart = selectedCartridge();
+  if (!cart) return;
+  state.inspectorDrafts[cart.id] = readInspectorDraft(cart);
+}
+
+async function updateCartridge(id, patch) {
+  await api("/api/strategies/update", { method: "POST", body: { id, ...patch } });
+  await refreshStrategies();
+  renderV2Panels();
+}
+
+async function saveSelectedCartridge() {
+  const cart = selectedCartridge();
+  if (!cart) return;
+  const draft = readInspectorDraft(cart);
+  await updateCartridge(cart.id, draft);
+  delete state.inspectorDrafts[cart.id];
+  toast("已保存并热生效");
+}
+
+function downloadJson(filename, content) {
+  const blob = new Blob([content], { type: "application/json;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function exportCartridge(id) {
+  const bundle = await api(`/api/strategies/export?id=${encodeURIComponent(id)}`);
+  const content = typeof bundle === "string" ? bundle : JSON.stringify(bundle, null, 2);
+  const suggestedName = `${id || "strategy-cartridge"}.json`;
+  if (cartridgeBridge?.exportStrategyFile) {
+    const result = await cartridgeBridge.exportStrategyFile({ suggestedName, content });
+    if (!result?.canceled) toast("已导出磁带");
+    return;
+  }
+  downloadJson(suggestedName, content);
+  toast("已导出磁带");
+}
+
+async function importCartridgePayload({ fileName, content }) {
+  const lower = String(fileName || "").toLowerCase();
+  const body = { filename: fileName, content, overwrite: false };
+  if (lower.endsWith(".mjs")) {
+    const id = fileName.replace(/\.mjs$/i, "").replace(/[^\w.-]+/g, "-") || "custom-cartridge";
+    body.filename = `${id}.json`;
+    body.content = JSON.stringify({
+      schemaVersion: 1, id, name: id, version: "0.0.1", kind: "custom",
+      builtin: false, entry: fileName, enabled: false, mode: "paper", allocationUsd: 0,
+      risk: { maxLeverage: 1, stopLossPct: 3, maxDrawdownPct: 10, nativeStopLoss: true },
+      params: {}, paramSchema: [],
+    });
+    body.scriptFilename = fileName;
+    body.scriptContent = content;
+  } else {
+    try {
+      const parsed = JSON.parse(content);
+      if (parsed?.cartridge && parsed?.script) {
+        body.content = JSON.stringify(parsed.cartridge);
+        body.scriptFilename = parsed.scriptFilename || `${parsed.cartridge.id || "custom"}.mjs`;
+        body.scriptContent = typeof parsed.script === "string" ? parsed.script : parsed.script?.content;
+      }
+    } catch {}
+  }
+  await api("/api/strategies/import", { method: "POST", body });
+  await refreshStrategies();
+  renderStrategyDeck();
+  toast("已导入磁带");
+}
+
+async function pickAndImportCartridge() {
+  if (cartridgeBridge?.pickStrategyFile) {
+    const picked = await cartridgeBridge.pickStrategyFile();
+    if (picked?.canceled) return;
+    await importCartridgePayload(picked);
+    return;
+  }
+  $("strategy-file-input")?.click();
+}
+
+async function openStrategiesFolder() {
+  if (cartridgeBridge?.openStrategiesDir) {
+    const result = await cartridgeBridge.openStrategiesDir();
+    if (result?.ok === false) throw new Error(result.error || "无法打开目录");
+    return;
+  }
+  await api("/api/desktop/open", { method: "POST", body: { target: "strategies" } });
 }
 
 function fillVenueSelect(venues) {
@@ -898,6 +1402,7 @@ async function refreshState() {
     const first = firstActiveSymbol();
     if (first) state.symbol = first;
   }
+  await refreshStrategies();
   renderHeader();
   renderPositions();
   renderRoutes();
@@ -938,6 +1443,7 @@ async function boot() {
   }
   await refreshState();
   renderAccounts();
+  renderStrategyDeck();
   ensureChart();
   await refreshDeskMarket();
 }
@@ -1035,6 +1541,34 @@ $("btn-open-dir").addEventListener("click", async () => {
     else await api("/api/desktop/open", { method: "POST", body: {} });
   } catch (e) { toast(e.message); }
 });
+$("btn-manage-deck")?.addEventListener("click", () => setView("strategy"));
+$("btn-import-cartridge")?.addEventListener("click", async () => {
+  try { await pickAndImportCartridge(); } catch (e) { toast(e.message); }
+});
+$("btn-open-strategies")?.addEventListener("click", async () => {
+  try { await openStrategiesFolder(); } catch (e) { toast(e.message); }
+});
+$("btn-save-cartridge")?.addEventListener("click", async () => {
+  try { await saveSelectedCartridge(); } catch (e) { toast(e.message); }
+});
+$("strategy-file-input")?.addEventListener("change", async (ev) => {
+  const file = ev.target.files?.[0];
+  ev.target.value = "";
+  if (!file) return;
+  try {
+    const content = await file.text();
+    await importCartridgePayload({ fileName: file.name, content });
+  } catch (e) { toast(e.message); }
+});
+$("deck-inspector")?.addEventListener("focusin", () => { state.inspectorFocus = true; });
+$("deck-inspector")?.addEventListener("focusout", () => {
+  rememberInspectorDraft();
+  setTimeout(() => {
+    if (!$("deck-inspector")?.contains(document.activeElement)) state.inspectorFocus = false;
+  }, 0);
+});
+$("deck-inspector")?.addEventListener("input", rememberInspectorDraft);
+$("deck-inspector")?.addEventListener("change", rememberInspectorDraft);
 $("cfg-strategies").addEventListener("click", (ev) => {
   const btn = ev.target.closest("[data-strategy]");
   if (!btn) return;
@@ -1045,6 +1579,76 @@ $("cfg-strategies").addEventListener("click", (ev) => {
 });
 
 document.body.addEventListener("click", async (ev) => {
+  const deskCart = ev.target.closest("[data-desk-cart]")?.dataset.deskCart;
+  if (deskCart) {
+    state.deskSignalId = deskCart;
+    renderDeskCartridgePanel();
+    return;
+  }
+  const enableId = ev.target.closest("[data-cart-enable]")?.dataset.cartEnable;
+  if (enableId) {
+    ev.stopPropagation();
+    const cart = loadedCartridges().find((row) => row.id === enableId);
+    try { await updateCartridge(enableId, { enabled: !cart?.enabled }); }
+    catch (e) { toast(e.message); }
+    return;
+  }
+  const modeBtn = ev.target.closest("[data-cart-mode]");
+  if (modeBtn) {
+    ev.stopPropagation();
+    try { await updateCartridge(modeBtn.dataset.cartId, { mode: modeBtn.dataset.cartMode }); }
+    catch (e) { toast(e.message); }
+    return;
+  }
+  const cloneId = ev.target.closest("[data-cart-clone]")?.dataset.cartClone;
+  if (cloneId) {
+    ev.stopPropagation();
+    try {
+      await api("/api/strategies/clone", { method: "POST", body: { id: cloneId } });
+      await refreshStrategies();
+      renderStrategyDeck();
+      toast("已克隆磁带");
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  const exportId = ev.target.closest("[data-cart-export]")?.dataset.cartExport;
+  if (exportId) {
+    ev.stopPropagation();
+    try { await exportCartridge(exportId); } catch (e) { toast(e.message); }
+    return;
+  }
+  const resetId = ev.target.closest("[data-cart-reset]")?.dataset.cartReset;
+  if (resetId) {
+    ev.stopPropagation();
+    try {
+      await api("/api/strategies/reset", { method: "POST", body: { id: resetId } });
+      delete state.inspectorDrafts[resetId];
+      await refreshStrategies();
+      renderStrategyDeck();
+      toast("已恢复默认");
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  const deleteId = ev.target.closest("[data-cart-delete]")?.dataset.cartDelete;
+  if (deleteId) {
+    ev.stopPropagation();
+    try {
+      await api("/api/strategies/delete", { method: "POST", body: { id: deleteId } });
+      delete state.inspectorDrafts[deleteId];
+      await refreshStrategies();
+      renderStrategyDeck();
+      toast("已删除磁带");
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  const cartCard = ev.target.closest("[data-cart-id].cart-card");
+  if (cartCard) {
+    rememberInspectorDraft();
+    state.selectedCartridgeId = cartCard.dataset.cartId;
+    state.inspectorFocus = false;
+    renderStrategyDeck();
+    return;
+  }
   const closeId = ev.target.closest("[data-close]")?.dataset.close;
   if (closeId) {
     ev.stopPropagation();
@@ -1112,6 +1716,14 @@ $("symbol-switch").addEventListener("change", async () => {
   state.fitChart = true;
   await focusSymbol($("symbol-switch").value);
 });
+
+window.ArbDeskDeck = {
+  paramFieldsFor,
+  inferParamField,
+  breakoutTone,
+  synthesizeFallbackDeck,
+  KIND_LABEL,
+};
 
 boot().catch((e) => toast(e.message));
 setInterval(() => { refreshState().catch(() => {}); }, 1500);
