@@ -6,6 +6,7 @@ export function resolveDataDir(){
   const override=String(process.env.ARBDESK_DATA_DIR||'').trim();
   if(override)return resolve(override);
   if(process.platform==='darwin')return join(homedir(),'Library','Application Support','ArbDesk');
+  if(process.platform==='win32')return join(process.env.APPDATA||join(homedir(),'AppData','Roaming'),'ArbDesk');
   return join(homedir(),'.arbdesk');
 }
 

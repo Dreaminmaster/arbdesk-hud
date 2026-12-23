@@ -1,4 +1,4 @@
-import {app,BrowserWindow,ipcMain,safeStorage,shell,dialog} from 'electron';
+import {app,BrowserWindow,ipcMain,safeStorage,shell,dialog,powerMonitor} from 'electron';
 import {spawn} from 'node:child_process';
 import {existsSync,mkdirSync,readFileSync,writeFileSync,unlinkSync} from 'node:fs';
 import {dirname,join} from 'node:path';
@@ -18,6 +18,7 @@ const __dirname=dirname(fileURLToPath(import.meta.url));
 function dataDir(){
   if(process.env.ARBDESK_DATA_DIR)return process.env.ARBDESK_DATA_DIR;
   if(process.platform==='darwin')return join(homedir(),'Library','Application Support','ArbDesk');
+  if(process.platform==='win32')return join(process.env.APPDATA||join(homedir(),'AppData','Roaming'),'ArbDesk');
   return join(homedir(),'.arbdesk');
 }
 
@@ -113,7 +114,7 @@ function createWindow(){
     height:920,
     minWidth:1180,
     minHeight:760,
-    backgroundColor:'#0b0d10',
+    backgroundColor:'#0b0e11',
     title:'ArbDesk',
     autoHideMenuBar:true,
     titleBarStyle:process.platform==='darwin'?'hiddenInset':'default',
@@ -127,6 +128,49 @@ function createWindow(){
   });
   mainWindow.loadURL(engineUrl);
   mainWindow.on('closed',()=>{mainWindow=null});
+}
+
+let sessionToken='';
+
+async function engineSession(){
+  if(sessionToken)return sessionToken;
+  const html=await fetch(engineUrl+'/').then((r)=>r.text());
+  sessionToken=html.match(/name="arbdesk-session" content="([^"]+)"/)?.[1]||'';
+  return sessionToken;
+}
+
+async function engineApi(path,{method='GET',body}={}){
+  const token=await engineSession();
+  const headers={'X-ArbDesk':token};
+  const opts={method,headers};
+  if(body!==undefined){
+    headers['Content-Type']='application/json';
+    headers.Origin=engineUrl;
+    opts.body=JSON.stringify(body);
+  }
+  const res=await fetch(engineUrl+path,opts);
+  const data=await res.json().catch(()=>({}));
+  if(!res.ok)throw new Error(data.error||('HTTP '+res.status));
+  return data;
+}
+
+async function restoreSavedLive(){
+  const saved=readSavedCredentials();
+  if(!saved)return;
+  const meta=await engineApi('/api/meta');
+  if(meta.cfg?.mode==='live'&&(meta.connected||[]).length)return;
+  const last=meta.lastLive;
+  if(!last||last.mode!=='live')return;
+  const keys={};
+  for(const venue of last.venues||['okx']){
+    if(saved[venue])keys[venue]=saved[venue];
+  }
+  if(!Object.keys(keys).length)return;
+  await engineApi('/api/start',{method:'POST',body:{cfg:last,keys,remember:true,useSaved:false}});
+}
+
+async function recoverEngine(){
+  try{await engineApi('/api/recover',{method:'POST',body:{}})}catch{}
 }
 
 function readSavedCredentials(){
@@ -167,7 +211,10 @@ app.setName('ArbDesk');
 app.whenReady().then(async()=>{
   try{
     await startEngine();
+    try{await restoreSavedLive()}catch{}
     createWindow();
+    powerMonitor.on('resume',()=>{void recoverEngine()});
+    powerMonitor.on('unlock-screen',()=>{void recoverEngine()});
   }catch(e){
     dialog.showErrorBox('ArbDesk 启动失败',String(e.message||e));
     app.quit();

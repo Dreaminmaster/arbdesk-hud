@@ -3,7 +3,7 @@ const STRATEGY_LABEL = {
   spot: "跨所现货", cycle: "三角 / 四边", basket: "跨所三角", basis: "期现基差",
   reverse: "反向基差", funding: "资金费率", spread: "双永续价差", calendar: "交割跨期",
 };
-const MODE_LABEL = { live: "实盘", paper: "模拟", demo: "演示" };
+const MODE_LABEL = { live: "实盘", paper: "行情", demo: "演示" };
 const STATE_LABEL = {
   running: "在途", done: "完成", opened: "已开仓", closed: "已平仓", empty: "未成交",
   trimmed: "已纠偏", review: "待核", manual: "人工接管", open: "持仓中",
@@ -34,7 +34,7 @@ const OKX_PRESET = {
   hedgeSlipBps: 25,
   hedgeMultiLeg: true,
   maxOrderLatencyMs: 3000,
-  allowAutoResume: false,
+  allowAutoResume: true,
   realisticPaper: true,
 };
 
@@ -46,6 +46,16 @@ const state = {
   tab: "access",
   selectedStrategies: new Set(),
   drawer: null,
+  chartMode: "pnl",
+  pnlTf: "1h",
+  mktTf: "15m",
+  symbol: "",
+  selectedId: null,
+  entryPrice: null,
+  pnl: null,
+  candles: null,
+  depth: null,
+  chart: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -107,6 +117,44 @@ function legsText(legs = []) {
   return legs.map((l) => `${l.venue} ${l.side === "buy" ? "多" : "空"} ${l.symbol}`).join(" · ");
 }
 
+function pairOf(symbol) {
+  const raw = String(symbol || "").toUpperCase();
+  if (!raw) return "";
+  const spot = raw.split(":")[0];
+  return spot.includes("/") ? spot : `${spot}/USDT`;
+}
+
+function positionSymbol(p) {
+  const leg = (p?.legs || []).find((l) => l.kind === "spot") || p?.legs?.[0];
+  return pairOf(leg?.symbol || p?.route || "");
+}
+
+function routeSymbol(r) {
+  const leg = (r?.legs || []).find((l) => l.kind === "spot") || r?.legs?.[0];
+  return pairOf(leg?.symbol || r?.route || "");
+}
+
+function bookMid(book) {
+  if (!book?.bid || !book?.ask) return null;
+  return (+book.bid[0] + +book.ask[0]) / 2;
+}
+
+function markForPosition(p) {
+  const books = state.snap?.books || [];
+  const swap = (p.legs || []).find((l) => l.kind === "swap");
+  const spot = (p.legs || []).find((l) => l.kind === "spot") || p.legs?.[0];
+  const hit = books.find((b) => b.id === (swap?.id || spot?.id));
+  return bookMid(hit) ?? p.entrySell ?? p.entryBuy ?? null;
+}
+
+function legsDesk(legs = []) {
+  const spot = legs.find((l) => l.kind === "spot");
+  const swap = legs.find((l) => l.kind === "swap" || l.kind === "future");
+  const left = spot ? `${spot.side === "buy" ? "买" : "卖"} ${spot.symbol}` : "—";
+  const right = swap ? `${swap.side === "buy" ? "多" : "空"} ${swap.symbol}` : legsText(legs);
+  return `${left} · ${right}`;
+}
+
 function setView(view) {
   state.view = view;
   document.querySelectorAll(".nav-item").forEach((btn) => btn.classList.toggle("active", btn.dataset.view === view));
@@ -135,7 +183,8 @@ function renderHeader() {
   const venues = (meta?.cfg?.venues || []).join(" · ") || "—";
   $("venue-line").textContent = venues.toUpperCase();
   const running = !!snap?.running;
-  $("run-line").textContent = snap?.ready ? (running ? "运行中" : "已暂停") : "连接中";
+  const link = snap?.link;
+  $("run-line").textContent = !snap?.ready ? "连接中" : link === "down" || link === "recovering" ? "重连中" : (running ? "运行中" : "已暂停");
   $("btn-run").textContent = running ? "暂停" : "启动";
   const bal = availableBalance(snap);
   $("kpi-balance").textContent = snap ? num(bal) : "—";
@@ -158,19 +207,25 @@ function renderPositions() {
   $("pos-count").textContent = String(rows.length);
   $("positions-body").innerHTML = rows.length ? rows.map((p) => {
     const notional = (p.qty || 0) * (p.entryBuy || 0);
-    const exitBps = p.signal?.bps;
+    const mark = markForPosition(p);
+    const funding = p.fundingActual ?? p.paperFunding;
     const mtm = p.signal?.mtm;
-    return `<tr data-kind="position" data-id="${p.id}">
-      <td>${p.route || "—"}</td>
+    const selected = state.selectedId === p.id ? " selected" : "";
+    return `<tr data-kind="position" data-id="${p.id}" data-symbol="${positionSymbol(p)}" class="${selected}">
+      <td>${positionSymbol(p) || p.route || "—"}</td>
       <td>${STRATEGY_LABEL[p.type] || p.type || "—"}</td>
-      <td>${legsText(p.legs)}</td>
+      <td>${legsDesk(p.legs)}</td>
       <td class="num">${qty(p.qty)}</td>
       <td class="num">${num(notional)}</td>
-      <td class="num">${exitBps == null ? "—" : num(exitBps, 2)}</td>
+      <td class="num">${num(p.entryBuy, 4)} / ${mark == null ? "—" : num(mark, 4)}</td>
+      <td class="num ${pnlClass(funding)}">${funding == null ? "—" : num(funding, 4)}</td>
       <td class="num ${pnlClass(mtm)}">${mtm == null ? "—" : num(mtm, 4)}</td>
-      <td><button class="btn ghost" data-close="${p.id}" type="button">平仓</button></td>
+      <td>
+        <button class="btn ghost" data-detail="${p.id}" type="button">详情</button>
+        <button class="btn ghost" data-close="${p.id}" type="button">平仓</button>
+      </td>
     </tr>`;
-  }).join("") : emptyRow(8, "无持仓");
+  }).join("") : emptyRow(9, "无持仓");
 }
 
 function filteredRoutes() {
@@ -185,7 +240,7 @@ function filteredRoutes() {
 
 function renderRoutes() {
   const rows = filteredRoutes();
-  $("routes-body").innerHTML = rows.length ? rows.slice(0, 200).map((r) => `<tr data-kind="route" data-key="${r.key}">
+  $("routes-body").innerHTML = rows.length ? rows.slice(0, 200).map((r) => `<tr data-kind="route" data-key="${r.key}" data-symbol="${routeSymbol(r)}">
     <td>${r.route || "—"}</td>
     <td>${STRATEGY_LABEL[r.type] || r.type || "—"}</td>
     <td>${legsText(r.legs)}</td>
@@ -199,7 +254,7 @@ function renderRoutes() {
 
 function renderJobs() {
   const rows = state.snap?.jobs || [];
-  $("jobs-body").innerHTML = rows.length ? rows.map((j) => `<tr data-kind="job" data-id="${j.id}">
+  $("jobs-body").innerHTML = rows.length ? rows.map((j) => `<tr data-kind="job" data-id="${j.id}" data-symbol="${pairOf(j.route)}">
     <td>${ts(j.created)}</td>
     <td>${shortId(j.id)}</td>
     <td>${j.route || "—"}</td>
@@ -452,6 +507,166 @@ async function showJob(id) {
   }
 }
 
+function candidateSymbols() {
+  const set = [];
+  const push = (s) => { if (s && !set.includes(s)) set.push(s); };
+  for (const p of state.snap?.positions || []) push(positionSymbol(p));
+  for (const r of (state.snap?.rows || []).slice(0, 12)) push(routeSymbol(r));
+  for (const s of state.meta?.cfg?.symbols || []) push(pairOf(s));
+  return set;
+}
+
+function renderSymbolSwitch() {
+  const sel = $("symbol-switch");
+  const symbols = candidateSymbols();
+  if (!state.symbol) state.symbol = (symbols.includes("BTC/USDT") ? "BTC/USDT" : symbols[0]) || pairOf(state.meta?.cfg?.symbols?.[0]) || "BTC/USDT";
+  const current = sel.value;
+  sel.innerHTML = symbols.map((s) => `<option value="${s}">${s}</option>`).join("") || `<option value="${state.symbol}">${state.symbol}</option>`;
+  sel.value = symbols.includes(state.symbol) ? state.symbol : (symbols[0] || state.symbol);
+  if (current && current !== sel.value) sel.value = state.symbol;
+  $("depth-symbol").textContent = state.symbol || "—";
+}
+
+function setChartMode(mode) {
+  state.chartMode = mode;
+  document.querySelectorAll(".chart-tab").forEach((btn) => btn.classList.toggle("active", btn.dataset.chart === mode));
+  $("pnl-tfs").classList.toggle("hidden", mode !== "pnl");
+  $("mkt-tfs").classList.toggle("hidden", mode !== "market");
+}
+
+function setLegendFromPnl(point) {
+  const src = point || state.pnl?.summary || {};
+  const net = src.net ?? src.totalNet;
+  $("lg-net").textContent = net == null ? "—" : num(net, 4);
+  $("lg-net").className = pnlClass(net);
+  $("lg-funding").textContent = src.funding == null ? "—" : num(src.funding, 4);
+  $("lg-fees").textContent = src.fees == null ? "—" : num(src.fees, 4);
+  $("lg-dd").textContent = (src.drawdown ?? src.maxDrawdown) == null ? "—" : num(src.drawdown ?? src.maxDrawdown, 4);
+}
+
+function setLegendFromMarket(payload, candle) {
+  const c = candle || payload?.candles?.at(-1);
+  $("lg-net").textContent = c ? num(c.close, 4) : "—";
+  $("lg-net").className = c && c.close >= c.open ? "up" : c ? "down" : "";
+  $("lg-funding").textContent = payload?.fundingRate == null ? "—" : `${num(payload.fundingRate * 100, 4)}%`;
+  $("lg-fees").textContent = payload?.spreadBps == null ? "—" : `${num(payload.spreadBps, 2)} bp`;
+  $("lg-dd").textContent = c ? num(c.volume, 2) : "—";
+}
+
+function ensureChart() {
+  if (state.chart || !window.ArbCharts) return;
+  state.chart = window.ArbCharts.create($("chart-root"));
+  if (!state.chart) return;
+  window.ArbCharts.onCrosshair(state.chart, (param, chartState) => {
+    if (!param?.time) {
+      if (state.chartMode === "pnl") setLegendFromPnl();
+      else setLegendFromMarket(state.candles);
+      return;
+    }
+    if (state.chartMode === "pnl") {
+      const point = chartState.lookup?.get(param.time) || [...(chartState.lookup?.values() || [])].find((p) => p.time === param.time);
+      setLegendFromPnl(point || state.pnl?.summary);
+    } else {
+      const candle = (state.candles?.candles || []).find((c) => c.time === param.time);
+      setLegendFromMarket(state.candles, candle);
+    }
+  });
+}
+
+function renderDepthLadder(book) {
+  const root = $("depth-ladder");
+  if (!book?.asks?.length || !book?.bids?.length) {
+    root.innerHTML = `<div class="empty">盘口等待中</div>`;
+    return;
+  }
+  const asks = book.asks.slice(0, 12);
+  const bids = book.bids.slice(0, 12);
+  const maxQty = Math.max(...asks.map((l) => +l[1] || 0), ...bids.map((l) => +l[1] || 0), 1e-12);
+  const row = (lv, side) => {
+    const pct = Math.max(4, Math.round(((+lv[1] || 0) / maxQty) * 100));
+    return `<div class="ladder-row ${side}" data-depth="${pct}"><i class="bar"></i><span class="px">${qty(lv[0])}</span><span class="num">${qty(lv[1])}</span><span class="num">${num((+lv[0] || 0) * (+lv[1] || 0), 2)}</span></div>`;
+  };
+  const spread = (+asks[0][0] - +bids[0][0]);
+  const mid = (+asks[0][0] + +bids[0][0]) / 2;
+  const bps = mid ? (spread / mid) * 10000 : 0;
+  root.innerHTML = `${asks.slice().reverse().map((lv) => row(lv, "ask")).join("")}
+    <div class="ladder-mid"><span>${num(mid, 4)}</span><span>${num(bps, 2)} bp</span></div>
+    ${bids.map((lv) => row(lv, "bid")).join("")}`;
+  root.querySelectorAll(".ladder-row").forEach((el) => {
+    const bar = el.querySelector(".bar");
+    if (bar) bar.style.width = `${el.dataset.depth}%`;
+  });
+}
+
+function renderDepthStats() {
+  const c = state.candles || {};
+  $("depth-spot").textContent = c.spotPrice == null ? "—" : num(c.spotPrice, 4);
+  $("depth-mark").textContent = c.markPrice == null ? "—" : num(c.markPrice, 4);
+  $("depth-spread").textContent = c.spreadBps == null ? "—" : `${num(c.spreadBps, 2)} bp`;
+  $("depth-spread").className = pnlClass(c.spreadBps);
+  $("depth-funding").textContent = c.fundingRate == null ? "—" : `${num(c.fundingRate * 100, 4)}%`;
+  $("depth-funding").className = pnlClass(c.fundingRate);
+  $("depth-apr").textContent = c.fundingAnnual == null ? "—" : `${num(c.fundingAnnual * 100, 2)}%`;
+  $("depth-apr").className = pnlClass(c.fundingAnnual);
+}
+
+async function refreshPnl() {
+  try {
+    state.pnl = await api(`/api/pnl-history?tf=${encodeURIComponent(state.pnlTf)}`);
+    if (state.chartMode === "pnl") {
+      ensureChart();
+      window.ArbCharts.setPnl(state.chart, state.pnl);
+      setLegendFromPnl();
+    }
+  } catch {}
+}
+
+async function refreshCandles() {
+  if (!state.symbol) renderSymbolSwitch();
+  try {
+    state.candles = await api(`/api/candles?symbol=${encodeURIComponent(state.symbol)}&tf=${encodeURIComponent(state.mktTf)}&limit=120`);
+    renderDepthStats();
+    if (state.chartMode === "market") {
+      ensureChart();
+      window.ArbCharts.setMarket(state.chart, state.candles, state.entryPrice);
+      setLegendFromMarket(state.candles);
+    }
+  } catch {}
+}
+
+async function refreshDepth() {
+  const books = state.snap?.books || [];
+  const want = state.symbol;
+  const book = books.find((b) => b.kind === "spot" && pairOf(b.symbol) === want)
+    || books.find((b) => pairOf(b.symbol) === want)
+    || books[0];
+  if (!book) {
+    renderDepthLadder(null);
+    return;
+  }
+  try {
+    state.depth = await api(`/api/depth?id=${encodeURIComponent(book.id)}`);
+    renderDepthLadder(state.depth);
+  } catch {
+    renderDepthLadder(null);
+  }
+}
+
+async function focusSymbol(symbol, { positionId = null, entryPrice = null, market = true } = {}) {
+  if (symbol) state.symbol = pairOf(symbol);
+  state.selectedId = positionId;
+  state.entryPrice = entryPrice;
+  if (market) setChartMode("market");
+  renderSymbolSwitch();
+  renderPositions();
+  await Promise.all([refreshCandles(), refreshDepth()]);
+}
+
+async function refreshDeskMarket() {
+  renderSymbolSwitch();
+  await Promise.all([refreshPnl(), refreshCandles(), refreshDepth()]);
+}
+
 async function refreshMeta() {
   state.meta = await api("/api/meta");
   fillVenueSelect(state.meta.venues);
@@ -470,6 +685,10 @@ async function refreshState() {
   renderRoutes();
   renderJobs();
   if (state.view === "accounts") renderAccounts();
+  if (state.view === "desk") {
+    renderSymbolSwitch();
+    refreshDepth().catch(() => {});
+  }
 }
 
 async function boot() {
@@ -489,11 +708,20 @@ async function boot() {
       if (saved?.telemetryToken) $("cfg-telemetry-token").value = saved.telemetryToken;
     } catch {}
   }
+  if (state.meta?.lastLive?.mode === "live" && state.meta?.cfg?.mode !== "live" && $("cfg-key").value && $("cfg-secret").value) {
+    try {
+      applyCfgToForm({ ...state.meta.lastLive, mode: "live" }, state.meta.desktop?.settings);
+      $("cfg-remember").checked = true;
+      await startWithForm({ silent: true });
+    } catch {}
+  }
   await refreshState();
   renderAccounts();
+  ensureChart();
+  await refreshDeskMarket();
 }
 
-async function startWithForm() {
+async function startWithForm({ silent = false } = {}) {
   const cfg = readFormCfg();
   const keys = cfg.mode === "live" ? readKeys() : {};
   await api("/api/desktop/settings", {
@@ -506,7 +734,7 @@ async function startWithForm() {
       telemetryToken: $("cfg-telemetry-token").value.trim(),
     },
   });
-  await api("/api/start", { method: "POST", body: { cfg, keys, remember: false, useSaved: false } });
+  await api("/api/start", { method: "POST", body: { cfg, keys, remember: !!$("cfg-remember").checked, useSaved: false } });
   if ($("cfg-remember").checked && desktop?.saveCredentials) {
     await desktop.saveCredentials({ ...keys, telemetryToken: $("cfg-telemetry-token").value.trim() });
   } else if (!$("cfg-remember").checked && desktop?.clearCredentials) {
@@ -514,7 +742,7 @@ async function startWithForm() {
   }
   await refreshMeta();
   await refreshState();
-  toast("已应用");
+  if (!silent) toast("已应用");
 }
 
 document.querySelectorAll(".nav-item").forEach((btn) => btn.addEventListener("click", () => {
@@ -542,6 +770,25 @@ $("btn-run").addEventListener("click", async () => {
     else if (state.snap?.ready) await api("/api/resume", { method: "POST", body: {} });
     else await startWithForm();
     await refreshState();
+  } catch (e) { toast(e.message); }
+});
+$("btn-live").addEventListener("click", async () => {
+  const keysReady = $("cfg-key").value.trim() && $("cfg-secret").value.trim() && $("cfg-pass").value.trim();
+  if (!keysReady) {
+    setView("config");
+    setTab("access");
+    $("cfg-mode").value = "live";
+    $("cfg-venue").value = "okx";
+    $("cfg-key").focus();
+    return;
+  }
+  try {
+    $("cfg-mode").value = "live";
+    $("cfg-venue").value = $("cfg-venue").value || "okx";
+    if (![...$("cfg-symbols").value].length) applyCfgToForm({ ...OKX_PRESET, mode: "live" }, state.meta?.desktop?.settings);
+    $("cfg-remember").checked = true;
+    await startWithForm();
+    setView("desk");
   } catch (e) { toast(e.message); }
 });
 $("btn-kill").addEventListener("click", async () => {
@@ -604,13 +851,47 @@ document.body.addEventListener("click", async (ev) => {
     catch (e) { toast(e.message); }
     return;
   }
+  const detailId = ev.target.closest("[data-detail]")?.dataset.detail;
+  if (detailId) {
+    ev.stopPropagation();
+    await showPosition(detailId);
+    return;
+  }
   const row = ev.target.closest("tr[data-kind]");
   if (!row) return;
-  if (row.dataset.kind === "position") await showPosition(row.dataset.id);
-  if (row.dataset.kind === "route") await showRoute(row.dataset.key);
+  if (row.dataset.kind === "position") {
+    const p = (state.snap?.positions || []).find((x) => x.id === row.dataset.id);
+    await focusSymbol(row.dataset.symbol || positionSymbol(p), { positionId: row.dataset.id, entryPrice: p?.entryBuy, market: true });
+    return;
+  }
+  if (row.dataset.kind === "route") {
+    await focusSymbol(row.dataset.symbol, { market: true });
+    return;
+  }
   if (row.dataset.kind === "job") await showJob(row.dataset.id);
+});
+
+document.querySelectorAll(".chart-tab").forEach((btn) => btn.addEventListener("click", async () => {
+  setChartMode(btn.dataset.chart);
+  if (state.chartMode === "pnl") await refreshPnl();
+  else await refreshCandles();
+}));
+document.querySelectorAll("[data-pnl-tf]").forEach((btn) => btn.addEventListener("click", async () => {
+  state.pnlTf = btn.dataset.pnlTf;
+  document.querySelectorAll("[data-pnl-tf]").forEach((el) => el.classList.toggle("active", el === btn));
+  await refreshPnl();
+}));
+document.querySelectorAll("[data-mkt-tf]").forEach((btn) => btn.addEventListener("click", async () => {
+  state.mktTf = btn.dataset.mktTf;
+  document.querySelectorAll("[data-mkt-tf]").forEach((el) => el.classList.toggle("active", el === btn));
+  await refreshCandles();
+}));
+$("symbol-switch").addEventListener("change", async () => {
+  await focusSymbol($("symbol-switch").value, { market: state.chartMode === "market" });
 });
 
 boot().catch((e) => toast(e.message));
 setInterval(() => { refreshState().catch(() => {}); }, 1500);
+setInterval(() => { refreshPnl().catch(() => {}); }, 5000);
+setInterval(() => { refreshCandles().catch(() => {}); }, 15000);
 setInterval(() => { $("clock-line").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false }); }, 1000);

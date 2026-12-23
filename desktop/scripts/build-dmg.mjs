@@ -12,7 +12,9 @@ function run(cmd,args,cwd=desktop,env=process.env){
   if(res.status!==0)process.exit(res.status||1);
 }
 
-run('npm',['install','--omit=dev'],engine);
+run('npm',['ci','--omit=dev'],engine);
+run('npm',['ci'],desktop);
+run('node',['scripts/vendor-charts.mjs'],desktop);
 run('npx',['electron-builder','--mac','dmg','--arm64'],desktop,{
   ...process.env,
   CSC_IDENTITY_AUTO_DISCOVERY:'false',

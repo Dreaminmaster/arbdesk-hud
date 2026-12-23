@@ -6,13 +6,13 @@ export const strategies={
   funding:'资金费率',spread:'双永续价差',calendar:'交割 / 跨期'
 };
 export const defaults={
-  mode:'demo',venues:['okx','gate','bitget'],symbols:['BTC/USDT','ETH/USDT','ETH/BTC','SOL/USDT'],
-  quote:'USDT',strategies:Object.keys(strategies).filter(k=>k!=='basket'),size:100,minBps:5,slipBps:1,exitBps:2,rebalanceBps:10,carryBps:0,
+  mode:'paper',venues:['okx'],symbols:['BTC/USDT','ETH/USDT','SOL/USDT','VVV/USDT','HYPE/USDT','TAO/USDT','UNI/USDT','LTC/USDT','ETH/BTC'],
+  quote:'USDT',strategies:['basis','funding','cycle','reverse','calendar'],size:100,minBps:5,slipBps:1,exitBps:2,rebalanceBps:10,carryBps:0,
   hours:24,maxAge:5000,maxSkew:2000,cooldown:15,transport:'auto',refresh:3500,fees:{},trim:true,
   autoFees:true,autoSize:true,discover:0,sweep:0,confirmed:[],
   maxTotalExposureUsd:1000,maxVenueExposureUsd:500,maxDailyLossUsd:50,maxTradeLossUsd:10,
   minDepthMultiple:2,hedgeRetries:2,hedgeSlipBps:25,hedgeMultiLeg:true,
-  maxOrderLatencyMs:3000,allowAutoResume:false,realisticPaper:true
+  maxOrderLatencyMs:3000,allowAutoResume:true,realisticPaper:true
 };
 export const derivatives=c=>c.strategies.some(k=>!['cycle','spot','basket'].includes(k));
 const strlist=x=>Array.isArray(x)?[...new Set(x.map(v=>String(v).trim()).filter(Boolean))]:[];

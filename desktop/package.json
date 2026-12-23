@@ -2,7 +2,7 @@
   "name": "arbdesk-desktop",
   "version": "1.0.0",
   "private": true,
-  "description": "ArbDesk macOS desktop workbench",
+  "description": "ArbDesk desktop trading workbench",
   "type": "module",
   "main": "electron/main.mjs",
   "author": "ArbDesk",
@@ -10,17 +10,25 @@
     "node": ">=22.15.0"
   },
   "scripts": {
+    "postinstall": "node scripts/vendor-charts.mjs",
+    "vendor:charts": "node scripts/vendor-charts.mjs",
+    "engine:install": "npm ci --omit=dev --prefix engine",
     "start": "electron .",
     "engine": "node engine/server.mjs",
+    "pretest": "node scripts/vendor-charts.mjs",
     "test": "node scripts/smoke.mjs",
+    "prestart": "node scripts/vendor-charts.mjs",
     "dist": "node scripts/build-dmg.mjs",
-    "pack": "electron-builder --mac dmg --arm64"
+    "dist:win": "node scripts/build-win.mjs",
+    "pack": "npm run engine:install && node scripts/vendor-charts.mjs && electron-builder --mac dmg --arm64",
+    "pack:win": "npm run engine:install && node scripts/vendor-charts.mjs && electron-builder --win portable nsis --x64"
   },
   "build": {
     "appId": "app.arbdesk.desktop",
     "productName": "ArbDesk",
     "copyright": "ArbDesk",
     "asar": true,
+    "npmRebuild": false,
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -35,9 +43,16 @@
         "to": "engine",
         "filter": [
           "**/*",
-          "node_modules/**/*",
-          "!**/.local/**",
-          "!**/node_modules/.cache/**"
+          "!node_modules/**",
+          "!**/.local/**"
+        ]
+      },
+      {
+        "from": "engine/node_modules",
+        "to": "engine/node_modules",
+        "filter": [
+          "**/*",
+          "!**/.cache/**"
         ]
       },
       {
@@ -65,10 +80,44 @@
       "artifactName": "ArbDesk-arm64.dmg",
       "title": "ArbDesk"
     },
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "ArbDesk-${arch}.${ext}",
+      "legalTrademarks": "ArbDesk"
+    },
+    "portable": {
+      "artifactName": "ArbDesk-Portable-x64.exe"
+    },
+    "nsis": {
+      "artifactName": "ArbDesk-Setup-x64.exe",
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "ArbDesk",
+      "deleteAppDataOnUninstall": false
+    },
     "afterPack": "./scripts/after-pack.mjs"
   },
   "devDependencies": {
     "electron": "45.8.2",
     "electron-builder": "26.18.1"
+  },
+  "dependencies": {
+    "lightweight-charts": "5.0.9"
   }
 }
