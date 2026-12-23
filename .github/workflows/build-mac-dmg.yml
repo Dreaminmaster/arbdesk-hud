@@ -121,6 +121,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           DMG="artifacts/ArbDesk-arm64.dmg"
@@ -137,9 +138,9 @@ jobs:
             TITLE="ArbDesk desktop latest"
           fi
           NOTES="ArbDesk desktop builds: macOS Apple Silicon DMG, Windows portable EXE, and Windows NSIS setup. Engine dependencies including ccxt are bundled."
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$DMG" "$PORTABLE" "$SETUP" --clobber
-            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG" "$PORTABLE" "$SETUP" --clobber --repo "$GH_REPO"
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --repo "$GH_REPO"
           else
-            gh release create "$TAG" "$DMG" "$PORTABLE" "$SETUP" --title "$TITLE" --notes "$NOTES"
+            gh release create "$TAG" "$DMG" "$PORTABLE" "$SETUP" --title "$TITLE" --notes "$NOTES" --repo "$GH_REPO"
           fi
