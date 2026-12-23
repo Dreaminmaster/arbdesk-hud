@@ -48,6 +48,8 @@ const state = {
   drawer: null,
   chartMode: "pnl",
   pnlTf: "1h",
+  pnlSeries: "area",
+  fitChart: true,
   mktTf: "15m",
   symbol: "",
   selectedId: null,
@@ -186,14 +188,15 @@ function renderHeader() {
   const link = snap?.link;
   $("run-line").textContent = !snap?.ready ? "连接中" : link === "down" || link === "recovering" ? "重连中" : (running ? "运行中" : "已暂停");
   $("btn-run").textContent = running ? "暂停" : "启动";
-  const bal = availableBalance(snap);
+  const v2 = snap?.v2?.ready ? snap.v2 : null;
+  const bal = v2?.blended?.equity ?? availableBalance(snap);
   $("kpi-balance").textContent = snap ? num(bal) : "—";
-  $("kpi-exposure").textContent = snap ? num(snap.risk?.totalExposureUsd) : "—";
-  const pnl = snap?.risk?.dailyPnl;
+  $("kpi-exposure").textContent = snap ? num(v2?.blended?.grossUsd ?? snap.risk?.totalExposureUsd) : "—";
+  const pnl = v2?.blended?.pnlUsd ?? snap?.risk?.dailyPnl;
   $("kpi-pnl").textContent = snap ? num(pnl) : "—";
   $("kpi-pnl").className = `kpi-value ${pnlClass(pnl)}`;
-  $("kpi-positions").textContent = String(snap?.positions?.length || 0);
-  $("kpi-routes").textContent = String(snap?.routeCount || 0);
+  $("kpi-positions").textContent = String((v2?.openPositions || snap?.positions || []).length);
+  $("kpi-routes").textContent = String(v2 ? Object.keys(v2.pairs || {}).length : (snap?.routeCount || 0));
   $("scan-line").textContent = snap ? `扫描 ${snap.scans || 0} · ${snap.elapsed || 0} ms` : "扫描 —";
   $("clock-line").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
 }
@@ -202,7 +205,33 @@ function emptyRow(cols, text) {
   return `<tr><td class="empty" colspan="${cols}">${text}</td></tr>`;
 }
 
+function v2SpotSymbol(symbol) {
+  const raw = String(symbol || "").toUpperCase();
+  const base = raw.split("-")[0];
+  return base ? `${base}/USDT` : pairOf(raw);
+}
+
 function renderPositions() {
+  const v2rows = state.snap?.v2?.ready ? (state.snap.v2.openPositions || []) : null;
+  if (v2rows) {
+    $("pos-count").textContent = String(v2rows.length);
+    $("positions-body").innerHTML = v2rows.length ? v2rows.map((p) => {
+      const symbol = v2SpotSymbol(p.symbol);
+      const selected = state.selectedId === `${p.sleeve}:${p.symbol}` ? " selected" : "";
+      return `<tr data-kind="v2-position" data-id="${p.sleeve}:${p.symbol}" data-symbol="${symbol}" class="${selected}">
+        <td>${p.symbol || "—"}</td>
+        <td>${p.sleeve === "C" ? "Sleeve C 统计套利" : "Sleeve B 趋势"}</td>
+        <td>${p.side === "long" ? "多" : "空"} ${p.symbol || ""}</td>
+        <td class="num">${qty(p.qty)}</td>
+        <td class="num">${num(Math.abs(+p.qty || 0) * (+p.avgPx || 0))}</td>
+        <td class="num">${num(p.avgPx, 4)} / ${p.markPx == null ? "—" : num(p.markPx, 4)}</td>
+        <td class="num">${p.stopTriggerPx == null ? "—" : num(p.stopTriggerPx, 4)}</td>
+        <td class="num ${pnlClass(p.unrealPnlUsd)}">${p.unrealPnlUsd == null ? "—" : num(p.unrealPnlUsd, 4)}</td>
+        <td></td>
+      </tr>`;
+    }).join("") : emptyRow(9, "无持仓");
+    return;
+  }
   const rows = state.snap?.positions || [];
   $("pos-count").textContent = String(rows.length);
   $("positions-body").innerHTML = rows.length ? rows.map((p) => {
@@ -321,7 +350,7 @@ function fillStrategyChips(all) {
 
 function applyCfgToForm(cfg, desktopSettings) {
   if (!cfg) return;
-  $("cfg-mode").value = cfg.mode || "demo";
+  $("cfg-mode").value = cfg.mode || "paper";
   $("cfg-venue").value = (cfg.venues && cfg.venues[0]) || "okx";
   $("cfg-symbols").value = (cfg.symbols || []).join(", ");
   $("cfg-quote").value = cfg.quote || "USDT";
@@ -510,6 +539,7 @@ async function showJob(id) {
 function candidateSymbols() {
   const set = [];
   const push = (s) => { if (s && !set.includes(s)) set.push(s); };
+  for (const p of state.snap?.v2?.openPositions || []) push(v2SpotSymbol(p.symbol));
   for (const p of state.snap?.positions || []) push(positionSymbol(p));
   for (const r of (state.snap?.rows || []).slice(0, 12)) push(routeSymbol(r));
   for (const s of state.meta?.cfg?.symbols || []) push(pairOf(s));
@@ -541,8 +571,10 @@ function setChartMode(mode) {
   state.chartMode = mode;
   document.querySelectorAll(".chart-tab").forEach((btn) => btn.classList.toggle("active", btn.dataset.chart === mode));
   $("pnl-tfs").classList.toggle("hidden", mode !== "pnl");
+  $("pnl-series").classList.toggle("hidden", mode !== "pnl");
   $("mkt-tfs").classList.toggle("hidden", mode !== "market");
   setChartLegendLabels(mode);
+  state.fitChart = true;
 }
 
 function setLegendFromPnl(point) {
@@ -623,10 +655,11 @@ function renderDepthStats() {
 
 async function refreshPnl() {
   try {
-    state.pnl = await api(`/api/pnl-history?tf=${encodeURIComponent(state.pnlTf)}`);
+    state.pnl = await api(`/api/pnl?tf=${encodeURIComponent(state.pnlTf)}`);
     if (state.chartMode === "pnl") {
       ensureChart();
-      window.ArbCharts.setPnl(state.chart, state.pnl);
+      window.ArbCharts.setPnl(state.chart, { ...state.pnl, fit: state.fitChart, seriesMode: state.pnlSeries });
+      state.fitChart = false;
       setLegendFromPnl();
     }
   } catch {}
@@ -639,7 +672,8 @@ async function refreshCandles() {
     renderDepthStats();
     if (state.chartMode === "market") {
       ensureChart();
-      window.ArbCharts.setMarket(state.chart, state.candles, state.entryPrice);
+      window.ArbCharts.setMarket(state.chart, { ...state.candles, fit: state.fitChart }, state.entryPrice);
+      state.fitChart = false;
       setLegendFromMarket(state.candles);
     }
   } catch {}
@@ -667,6 +701,7 @@ async function focusSymbol(symbol, { positionId = null, entryPrice = null, marke
   if (symbol) state.symbol = pairOf(symbol);
   state.selectedId = positionId;
   state.entryPrice = entryPrice;
+  state.fitChart = true;
   if (market) setChartMode("market");
   renderSymbolSwitch();
   renderPositions();
@@ -870,7 +905,7 @@ document.body.addEventListener("click", async (ev) => {
   }
   const row = ev.target.closest("tr[data-kind]");
   if (!row) return;
-  if (row.dataset.kind === "position") {
+  if (row.dataset.kind === "position" || row.dataset.kind === "v2-position") {
     const p = (state.snap?.positions || []).find((x) => x.id === row.dataset.id);
     await focusSymbol(row.dataset.symbol || positionSymbol(p), { positionId: row.dataset.id, entryPrice: p?.entryBuy, market: true });
     return;
@@ -889,15 +924,23 @@ document.querySelectorAll(".chart-tab").forEach((btn) => btn.addEventListener("c
 }));
 document.querySelectorAll("[data-pnl-tf]").forEach((btn) => btn.addEventListener("click", async () => {
   state.pnlTf = btn.dataset.pnlTf;
+  state.fitChart = true;
   document.querySelectorAll("[data-pnl-tf]").forEach((el) => el.classList.toggle("active", el === btn));
+  await refreshPnl();
+}));
+document.querySelectorAll("[data-pnl-series]").forEach((btn) => btn.addEventListener("click", async () => {
+  state.pnlSeries = btn.dataset.pnlSeries;
+  document.querySelectorAll("[data-pnl-series]").forEach((el) => el.classList.toggle("active", el === btn));
   await refreshPnl();
 }));
 document.querySelectorAll("[data-mkt-tf]").forEach((btn) => btn.addEventListener("click", async () => {
   state.mktTf = btn.dataset.mktTf;
+  state.fitChart = true;
   document.querySelectorAll("[data-mkt-tf]").forEach((el) => el.classList.toggle("active", el === btn));
   await refreshCandles();
 }));
 $("symbol-switch").addEventListener("change", async () => {
+  state.fitChart = true;
   await focusSymbol($("symbol-switch").value, { market: state.chartMode === "market" });
 });
 

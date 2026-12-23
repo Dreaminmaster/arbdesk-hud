@@ -15,6 +15,8 @@ import {desktopStatus,loadDesktopSettings,openDataDir,saveDesktopSettings,applyP
 import {createTelemetryPusher} from './telemetry.mjs';
 import {buildPnlHistory} from './history.mjs';
 import {loadCandles,normalizeSymbol} from './candles.mjs';
+import {ensureDataDir,resolveDataDir} from './paths.mjs';
+import {V2PaperRuntime} from './v2-paper-runtime.mjs';
 
 const code=()=>randomBytes(24).toString('base64url');
 const mime={
@@ -79,6 +81,66 @@ export class Desk {
     });
     this.server=createServer((req,res)=>void this.route(req,res));
     this.server.requestTimeout=20000;this.server.headersTimeout=10000;this.server.keepAliveTimeout=2000;
+    this.v2Paper=null;
+  }
+  v2Status(){
+    return this.v2Paper?this.v2Paper.status():null;
+  }
+  pnlPayload(tf='1h'){
+    const v2=this.v2Status();
+    if(this.engine?.c?.mode==='paper'&&v2?.ready&&Array.isArray(v2.equityHistory)&&v2.equityHistory.length){
+      return this.v2Paper.pnl(tf);
+    }
+    const snap=this.engine.snapshot();
+    const jobs=this.db.list('jobs',{scope:this.engine.scope,limit:-1});
+    const positions=this.db.list('positions',{scope:this.engine.scope,limit:-1});
+    const history=buildPnlHistory({
+      jobs,positions,snap,tf,
+      started:this.engine.started,quote:this.engine.c.quote,
+    });
+    if(this.engine?.c?.mode==='paper'){
+      return {
+        ...history,
+        equityHistory:v2?.equityHistory||[],
+        pnlCandles:v2?.pnlCandles||[],
+        sleeves:v2?.sleeves||null,
+        pairs:v2?.pairs||{},
+        bBreakouts:v2?.bBreakouts||[],
+        liveSpreadsBps:v2?.liveSpreadsBps||null,
+      };
+    }
+    return history;
+  }
+  statePayload(){
+    const snap=this.engine.snapshot();
+    const v2=this.v2Status();
+    if(this.engine?.c?.mode==='paper'&&v2){
+      snap.v2=v2;
+      if(v2.ready&&v2.blended){
+        snap.risk={
+          ...snap.risk,
+          dailyPnl:v2.blended.pnlUsd,
+          dailyUnrealizedPnl:v2.blended.pnlUsd,
+          totalExposureUsd:v2.blended.grossUsd,
+        };
+      }
+    }
+    return snap;
+  }
+  async syncV2Paper(){
+    const want=this.engine?.c?.mode==='paper';
+    if(want){
+      if(!this.v2Paper){
+        this.v2Paper=new V2PaperRuntime({dataDir:ensureDataDir(resolveDataDir())});
+        await this.v2Paper.start();
+      }
+      this.v2Paper.setRunning(!!this.engine?.running);
+      return;
+    }
+    if(this.v2Paper){
+      await this.v2Paper.stop();
+      this.v2Paper=null;
+    }
   }
   async boot(){
     const last=this.db.preference('last');
@@ -108,13 +170,15 @@ export class Desk {
     catch(e){await next.close();if(old&&!old.stopped){old.running=false;this.notice='更换账户未完成，当前已暂停。'}throw e}
     if(old)await old.close();
     this.engine=next;this.keys=keys;
+    await this.syncV2Paper();
   }
   meta(){
     const lastLive=this.db.preference('lastLive');
     return {cfg:this.engine.c,defaults,strategies,library,venues:catalog(),notice:this.notice,canRemember,
       connected:Object.keys(this.keys),remember:!!this.db.preference('vault'),auto:!!this.db.preference('auto'),
       lastLive,liveOpen:this.db.positions('live').length,livePending:this.db.pending('live').length,
-      desktop:desktopStatus(this.db,{telemetry:this.pusher.state,hasTelemetryToken:!!this.telemetryToken})};
+      desktop:desktopStatus(this.db,{telemetry:this.pusher.state,hasTelemetryToken:!!this.telemetryToken}),
+      v2:this.v2Status()};
   }
   desktopInfo(){
     return desktopStatus(this.db,{telemetry:this.pusher.state,hasTelemetryToken:!!this.telemetryToken});
@@ -143,10 +207,12 @@ export class Desk {
     }
     if(path==='/api/kill'||path==='/api/emergency-stop'){
       if(e.live)this.db.preference('auto',false);
+      this.v2Paper?.setRunning(false);
       return await e.killSwitch();
     }
     if(path==='/api/pause'||path==='/api/resume'){
       e.setRunning(path==='/api/resume');
+      this.v2Paper?.setRunning(e.running);
       if(e.live)this.db.preference('auto',!!this.db.preference('vault')&&e.running);
     }else if(path==='/api/close'){e.requestClose(d.id)}
     else if(path==='/api/check'){await e.exec.recheck(d.id)}
@@ -216,15 +282,9 @@ export class Desk {
           return send(200,{id:b.id,venue:b.venue,symbol:b.symbol,kind:b.kind,at:b.at,ts:b.ts,source:b.source,unit:b.unit,
             step:b.step,tick:b.tick,fee:b.fee,feeSource:b.feeSource,funding:b.funding,asks:b.asks.slice(0,25),bids:b.bids.slice(0,25)});
         }
-        if(path==='/api/state')return send(200,e.snapshot());
-        if(path==='/api/pnl-history'){
-          const snap=e.snapshot();
-          const jobs=this.db.list('jobs',{scope:e.scope,limit:-1});
-          const positions=this.db.list('positions',{scope:e.scope,limit:-1});
-          return send(200,buildPnlHistory({
-            jobs,positions,snap,tf:url.searchParams.get('tf')||'1h',
-            started:e.started,quote:e.c.quote,
-          }));
+        if(path==='/api/state')return send(200,this.statePayload());
+        if(path==='/api/pnl'||path==='/api/pnl-history'){
+          return send(200,this.pnlPayload(url.searchParams.get('tf')||'1h'));
         }
         if(path==='/api/candles'){
           const symbol=normalizeSymbol(url.searchParams.get('symbol')||e.c.symbols?.[0]||'BTC/USDT');
@@ -269,6 +329,7 @@ export class Desk {
     this.pusher.stop();
     this.server.closeAllConnections();
     if(this.server.listening)await new Promise(r=>this.server.close(r));
+    if(this.v2Paper){await this.v2Paper.stop();this.v2Paper=null}
     await this.engine?.close();this.db.close();this.keys={};this.telemetryToken='';
   }
 }
