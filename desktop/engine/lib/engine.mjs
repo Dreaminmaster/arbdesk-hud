@@ -19,6 +19,8 @@ export class Engine{
     this.events=new Map();this.rows=[];this.exits=[];this.history=[];this.closeList=new Set();this.started=Date.now();this.scans=0;
     this.breaker=null;this.reconciliation=null;this.recovering=false;this.link='up';this.staleSince=0;
     this.feed.onRecover=()=>{if(!this.recovering)void this.recover('feed')};
+    this.onProtectionReconcile=null;
+    this.liveProtection=null;
     this.risk={totalExposureUsd:0,venueExposureUsd:{},dailyRealizedPnl:0,dailyUnrealizedPnl:0,dailyPnl:0,
       breaker:null,latency:this.broker.latencyStats(),rateLimits:{},reconciliation:null};
     for(const j of db.list('jobs',{scope:this.scope,limit:500}))if(j.key&&j.ended)this.cool.set(j.key,Math.max(this.cool.get(j.key)||0,j.ended));
@@ -49,6 +51,9 @@ export class Engine{
         if(!this.feed.books.size)throw problem('行情未就绪');
       }
       await this.reconcileLive('boot');
+      if(this.onProtectionReconcile){
+        try{await this.onProtectionReconcile('boot')}catch(e){this.log('warn',fault(e))}
+      }
       if(!this.stopped)this.ready=true;
     });
     if(tick){
@@ -103,8 +108,12 @@ export class Engine{
     try{
       if(this.c.mode!=='demo')await this.feed.reconnectAll();
       await this.reconcileLive(reason);
+      let protection=null;
+      if(this.onProtectionReconcile){
+        try{protection=await this.onProtectionReconcile(reason)}catch(e){this.log('warn',fault(e))}
+      }
       this.link='up';this.staleSince=0;
-      return {ok:true,reconciliation:this.reconciliation,reason};
+      return {ok:true,reconciliation:this.reconciliation,protection,reason};
     }catch(e){
       this.link='down';this.log('warn',fault(e));
       return {ok:false,error:fault(e)};

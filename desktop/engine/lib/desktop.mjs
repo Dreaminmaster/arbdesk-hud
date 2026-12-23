@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process';
 import {existsSync,writeFileSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {problem} from './exchange.mjs';
-import {ensureDataDir,resolveDataDir,sqlitePath} from './paths.mjs';
+import {ensureDataDir,ensureStrategiesDir,resolveDataDir,sqlitePath} from './paths.mjs';
 
 const DEFAULT_TELEMETRY_URL='https://arbdesk-hud.vercel.app/api/telemetry';
 
@@ -72,8 +72,11 @@ export function desktopStatus(db,runtime={}){
   };
 }
 
-export function openDataDir(dir=resolveDataDir()){
-  const target=ensureDataDir(dir);
+export function openDataDir(dir=resolveDataDir(),opts={}){
+  const root=ensureDataDir(dir);
+  const targetName=String(opts?.target||'data').trim()||'data';
+  if(targetName!=='data'&&targetName!=='strategies')throw problem('只能打开数据目录或策略目录');
+  const target=targetName==='strategies'?ensureStrategiesDir(root):root;
   if(process.platform==='darwin'){
     const proc=spawn('/usr/bin/open',[target],{stdio:'ignore',detached:true});
     proc.on('error',()=>{});
@@ -83,7 +86,7 @@ export function openDataDir(dir=resolveDataDir()){
     proc.on('error',()=>{});
     proc.unref();
   }
-  return {ok:true,dataDir:target};
+  return {ok:true,dataDir:root,opened:target,target:targetName};
 }
 
 export function writeRuntimeFile(dir,payload){

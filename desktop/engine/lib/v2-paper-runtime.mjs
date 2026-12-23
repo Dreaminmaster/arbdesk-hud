@@ -142,6 +142,14 @@ export class V2PaperRuntime {
     return v2PnlPayload(this.status(),tf);
   }
 
+  market(){
+    return this.engine?.marketSnapshot?.()||{quotes:{},bars4h:{},bars1d:{},specs:{}};
+  }
+
+  applyCartridgeParams(params={}){
+    this.engine?.applyStrategyParams?.(params);
+  }
+
   async start(){
     if(!this.stopped&&this.looping){
       this.active=true;
