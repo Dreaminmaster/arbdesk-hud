@@ -417,14 +417,20 @@ function renderV2Markup({ full = false } = {}) {
       <span class="dir-badge ${dir.cls}">${dir.text}</span>
     </div>`;
   }).join("");
+  const breakoutTone = (breakout, dir) => {
+    const text = String(breakout || "").toLowerCase();
+    if (text.includes("long") || text.includes("up") || +dir > 0) return "up";
+    if (text.includes("short") || text.includes("down") || +dir < 0) return "down";
+    return "";
+  };
   const breakouts = v2.bBreakouts || [];
   const chips = breakouts.length ? breakouts.map((b) => {
-    const up = String(b.breakout || "").includes("up") || +b.dir > 0;
-    return `<span class="bo-chip ${up ? "up" : "down"}">${pairOf(b.symbol)} ${b.breakout || "—"}</span>`;
+    const tone = breakoutTone(b.breakout, b.dir);
+    return `<span class="bo-chip ${tone}">${pairOf(b.symbol)} ${b.breakout || "—"}</span>`;
   }).join("") : `<span class="muted">Sleeve B 暂无突破</span>`;
   const sleeveB = Object.entries(v2.sleeves?.B?.symbols || {}).slice(0, 17).map(([sym, row]) => {
-    const up = row.breakout && row.breakout !== "inside";
-    return `<span class="bo-chip ${up ? (String(row.breakout).includes("up") || +row.dir > 0 ? "up" : "down") : ""}">${sym.replace("-USDT-SWAP", "")} ${row.breakout || "inside"}</span>`;
+    const tone = row.breakout && row.breakout !== "inside" ? breakoutTone(row.breakout, row.dir) : "";
+    return `<span class="bo-chip ${tone}">${sym.replace("-USDT-SWAP", "")} ${row.breakout || "inside"}</span>`;
   }).join("") || chips;
   if (full) {
     return `<div class="v2-split">
@@ -782,8 +788,8 @@ function renderDepthLadder(book) {
     root.innerHTML = `<div class="empty">盘口等待中</div>`;
     return;
   }
-  const asks = book.asks.slice(0, 24);
-  const bids = book.bids.slice(0, 24);
+  const asks = book.asks.slice(0, 8);
+  const bids = book.bids.slice(0, 8);
   const maxQty = Math.max(...asks.map((l) => +l[1] || 0), ...bids.map((l) => +l[1] || 0), 1e-12);
   const row = (lv, side) => {
     const pct = Math.max(4, Math.round(((+lv[1] || 0) / maxQty) * 100));
@@ -792,9 +798,9 @@ function renderDepthLadder(book) {
   const spread = (+asks[0][0] - +bids[0][0]);
   const mid = (+asks[0][0] + +bids[0][0]) / 2;
   const bps = mid ? (spread / mid) * 10000 : 0;
-  root.innerHTML = `${asks.slice().reverse().map((lv) => row(lv, "ask")).join("")}
+  root.innerHTML = `<div class="ladder-asks">${asks.slice().reverse().map((lv) => row(lv, "ask")).join("")}</div>
     <div class="ladder-mid"><span>${num(mid, 4)}</span><span>${num(bps, 2)} bp</span></div>
-    ${bids.map((lv) => row(lv, "bid")).join("")}`;
+    <div class="ladder-bids">${bids.map((lv) => row(lv, "bid")).join("")}</div>`;
   root.querySelectorAll(".ladder-row").forEach((el) => {
     const bar = el.querySelector(".bar");
     if (bar) bar.style.width = `${el.dataset.depth}%`;
