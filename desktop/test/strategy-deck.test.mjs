@@ -76,6 +76,9 @@ function testUiContract(){
   assert(app.includes('openStrategiesDir'),'UI must open strategies dir');
   assert(app.includes('exportStrategyFile'),'UI export must use exportStrategyFile');
   assert(app.includes('synthesizeFallbackDeck'),'404 fallback missing');
+  assert(app.includes('nextCloneId'),'clone must send a unique newId');
+  assert(app.includes('entry: `./${scriptFilename}`')||app.includes("./${scriptFilename}"),'mjs import must use ./entry');
+  assert(app.includes('minAprPct')&&app.includes('breakoutDays'),'fallback cartridges must match factory params');
   assert(app.includes('paramFieldsFor'),'data-driven params missing');
   assert(app.includes('long_breakout')||app.includes('breakoutTone'),'trend breakout coloring missing');
   assert(css.includes('#0ecb81')||css.includes('#0ECB81'),'green token missing');
@@ -83,6 +86,8 @@ function testUiContract(){
   assert(css.includes('html.is-mac .topbar { padding-left: 84px; }'),'mac 84px padding missing');
   assert(css.includes('.bo-chip.up { color: #0ECB81'),'long_breakout green chip missing');
   assert(css.includes('.bo-chip.down { color: #F6465D'),'short_breakout red chip missing');
+  assert(!app.includes('style="width:'),'z-gauge must not use inline styles under CSP');
+  assert(css.includes('.z-fill-25')&&css.includes('.bar-w-50'),'CSP-safe width classes missing');
 }
 
 function inferParamField(key,value){

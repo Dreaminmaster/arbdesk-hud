@@ -48,14 +48,14 @@ const KIND_LABEL = {
 };
 const BUILTIN_FALLBACK = [
   {
-    schemaVersion: 1, id: "v1-funding-arb", name: "OKX 期现资金费套利", version: "1.0.0",
-    kind: "funding-arb", builtin: true, entry: null, enabled: true, mode: "live", allocationUsd: 400,
-    risk: { maxLeverage: 1.0, stopLossPct: 2.5, maxDrawdownPct: 8.0, nativeStopLoss: true },
-    params: { minBps: 5, exitBps: 2, hours: 168 },
+    schemaVersion: 1, id: "v1-funding-arb", name: "OKX 现期资金费率套利", version: "1.0.0",
+    kind: "funding-arb", builtin: true, entry: null, enabled: true, mode: "paper", allocationUsd: 45,
+    risk: { maxLeverage: 1.0, stopLossPct: 2.0, maxDrawdownPct: 10.0, nativeStopLoss: true },
+    params: { minAprPct: 12, holdHours: 168, maxExposureUsd: 45 },
     paramSchema: [
-      { key: "minBps", label: "入场阈值 minBps", type: "number", min: 1, max: 40, step: 1 },
-      { key: "exitBps", label: "平仓阈值 exitBps", type: "number", min: 0, max: 20, step: 1 },
-      { key: "hours", label: "持仓小时数", type: "number", min: 1, max: 720, step: 1 },
+      { key: "minAprPct", label: "最低年化 %", type: "number", min: 0, max: 200, step: 0.1 },
+      { key: "holdHours", label: "计划持有小时", type: "number", min: 1, max: 720, step: 1 },
+      { key: "maxExposureUsd", label: "最大敞口 USD", type: "number", min: 1, max: 100000, step: 1 },
     ],
   },
   {
@@ -64,26 +64,25 @@ const BUILTIN_FALLBACK = [
     risk: { maxLeverage: 1.0, stopLossPct: 3.5, maxDrawdownPct: 10.0, nativeStopLoss: true },
     params: { lookbackBars: 180, zEntry: 2.0, zExit: 0.3, zStop: 3.8, cooldownBars: 6, pairBudgetFrac: 0.25 },
     paramSchema: [
-      { key: "lookbackBars", label: "回看 K 线", type: "number", min: 40, max: 360, step: 1 },
-      { key: "zEntry", label: "入场 Z 阈值", type: "number", min: 1.0, max: 4.0, step: 0.1 },
-      { key: "zExit", label: "出场 Z 阈值", type: "number", min: 0.1, max: 1.5, step: 0.1 },
-      { key: "zStop", label: "止损 Z 阈值", type: "number", min: 2.0, max: 6.0, step: 0.1 },
-      { key: "cooldownBars", label: "冷却 K 线", type: "number", min: 0, max: 24, step: 1 },
-      { key: "pairBudgetFrac", label: "单对预算占比", type: "number", min: 0.05, max: 0.5, step: 0.05 },
+      { key: "lookbackBars", label: "回看 K 线数", type: "number", min: 30, max: 500, step: 1 },
+      { key: "zEntry", label: "入场 Z", type: "number", min: 0.5, max: 6, step: 0.1 },
+      { key: "zExit", label: "出场 Z", type: "number", min: 0, max: 3, step: 0.05 },
+      { key: "zStop", label: "止损 Z", type: "number", min: 1, max: 8, step: 0.1 },
+      { key: "cooldownBars", label: "冷却 K 线", type: "number", min: 0, max: 48, step: 1 },
+      { key: "pairBudgetFrac", label: "单对资金占比", type: "number", min: 0.05, max: 1, step: 0.01 },
     ],
   },
   {
-    schemaVersion: 1, id: "v2-trend-1d", name: "OKX 1D 趋势突破", version: "2.0.0",
+    schemaVersion: 1, id: "v2-trend-1d", name: "OKX 日线波动率趋势", version: "2.0.0",
     kind: "trend-1d", builtin: true, entry: null, enabled: true, mode: "paper", allocationUsd: 500,
-    risk: { maxLeverage: 1.0, stopLossPct: 4.0, maxDrawdownPct: 12.0, nativeStopLoss: true },
-    params: { entryN: 20, exitN: 10, atrN: 14, atrMult: 3.0, volN: 20, targetPortVol: 0.125 },
+    risk: { maxLeverage: 1.0, stopLossPct: 5.0, maxDrawdownPct: 15.0, nativeStopLoss: true },
+    params: { breakoutDays: 20, atrPeriod: 14, atrStopMult: 3.0, targetVolPct: 12.5, maxGrossLeverage: 1.0 },
     paramSchema: [
-      { key: "entryN", label: "入场通道", type: "number", min: 10, max: 55, step: 1 },
-      { key: "exitN", label: "出场通道", type: "number", min: 5, max: 30, step: 1 },
-      { key: "atrN", label: "ATR 周期", type: "number", min: 7, max: 28, step: 1 },
-      { key: "atrMult", label: "ATR 倍数", type: "number", min: 1.5, max: 5, step: 0.1 },
-      { key: "volN", label: "波动回看", type: "number", min: 10, max: 40, step: 1 },
-      { key: "targetPortVol", label: "目标组合波动", type: "number", min: 0.05, max: 0.3, step: 0.005 },
+      { key: "breakoutDays", label: "突破天数", type: "number", min: 5, max: 60, step: 1 },
+      { key: "atrPeriod", label: "ATR 周期", type: "number", min: 5, max: 50, step: 1 },
+      { key: "atrStopMult", label: "ATR 止损倍数", type: "number", min: 0.5, max: 10, step: 0.1 },
+      { key: "targetVolPct", label: "目标波动率 %", type: "number", min: 1, max: 50, step: 0.1 },
+      { key: "maxGrossLeverage", label: "最大总杠杆", type: "number", min: 0.1, max: 3, step: 0.05 },
     ],
   },
 ];
@@ -450,7 +449,8 @@ function zGauge(z) {
   const clamped = Math.max(-4, Math.min(4, n));
   const pct = Math.abs(clamped) / 4 * 50;
   const side = clamped >= 0 ? "pos" : "neg";
-  return `<div class="z-gauge"><i class="th-l"></i><i class="th-r"></i><i class="mid"></i><i class="fill ${side}" style="width:${pct}%"></i></div>`;
+  const fill = Math.max(0, Math.min(50, Math.round(pct)));
+  return `<div class="z-gauge"><i class="th-l"></i><i class="th-r"></i><i class="mid"></i><i class="fill ${side} z-fill-${fill}"></i></div>`;
 }
 
 function v2ModeBadge() {
@@ -491,7 +491,7 @@ function breakoutTone(breakout) {
 }
 
 function pairSignalRows(signals, v2) {
-  if (Array.isArray(signals)) {
+  if (Array.isArray(signals) && signals.length) {
     return signals.map((row) => ({
       key: row.pair || row.key || row.symbol || "—",
       z: row.z, beta: row.beta, dir: row.dir,
@@ -502,7 +502,7 @@ function pairSignalRows(signals, v2) {
 }
 
 function trendSignalRows(signals, v2) {
-  if (Array.isArray(signals)) {
+  if (Array.isArray(signals) && signals.length) {
     return signals.map((row) => ({
       symbol: row.symbol || row.s || "—",
       breakout: row.breakout || "inside",
@@ -604,13 +604,18 @@ function synthesizeFallbackDeck() {
   const cartridges = BUILTIN_FALLBACK.map((base) => {
     const runtime = emptyRuntime();
     if (base.kind === "stat-arb") {
-      runtime.signals = v2.pairs || {};
+      runtime.signals = Object.entries(v2.pairs || {}).map(([pair, row]) => ({
+        pair, z: row?.z, dir: row?.dir || 0, beta: row?.beta ?? null,
+      }));
       runtime.equityUsd = v2.sleeves?.C?.equity ?? null;
       runtime.netPnlUsd = v2.sleeves?.C?.pnlUsd ?? null;
       runtime.openPositionsCount = (v2.openPositions || []).filter((p) => p.sleeve === "C").length;
       runtime.status = v2.ready ? "running" : "idle";
     } else if (base.kind === "trend-1d") {
-      runtime.signals = v2.sleeves?.B?.symbols || v2.bBreakouts || [];
+      runtime.signals = Object.entries(v2.sleeves?.B?.symbols || {}).map(([symbol, row]) => ({
+        symbol, breakout: row?.breakout || "inside", dir: row?.dir || 0, close: row?.close ?? null, stopTriggerPx: row?.stopTriggerPx ?? null,
+      }));
+      if (!runtime.signals.length) runtime.signals = v2.bBreakouts || [];
       runtime.equityUsd = v2.sleeves?.B?.equity ?? null;
       runtime.netPnlUsd = v2.sleeves?.B?.pnlUsd ?? null;
       runtime.openPositionsCount = (v2.openPositions || []).filter((p) => p.sleeve === "B").length;
@@ -621,11 +626,7 @@ function synthesizeFallbackDeck() {
       runtime.netPnlUsd = snap.risk?.dailyPnl ?? v2.blended?.pnlUsd ?? null;
       runtime.openPositionsCount = (snap.positions || []).length;
       runtime.status = snap.running ? "running" : "idle";
-      runtime.signals = {
-        exposureUsd: snap.risk?.totalExposureUsd ?? null,
-        dailyPnl: snap.risk?.dailyPnl ?? null,
-        routes: snap.routeCount ?? 0,
-      };
+      runtime.signals = (snap.positions || []).map((p) => ({ id: p.id, route: p.route, qty: p.qty, type: p.type }));
     }
     if (runtime.equityUsd != null && runtime.netPnlUsd != null && +base.allocationUsd) {
       runtime.returnPct = (+runtime.netPnlUsd / +base.allocationUsd) * 100;
@@ -638,7 +639,7 @@ function synthesizeFallbackDeck() {
   });
   return {
     strategiesDir: "",
-    totalAllocationUsd: cartridges.reduce((sum, row) => sum + (+row.allocationUsd || 0), 0),
+    totalAllocationUsd: cartridges.filter((row) => row.enabled).reduce((sum, row) => sum + (+row.allocationUsd || 0), 0),
     cartridges,
     source: "fallback",
   };
@@ -662,7 +663,7 @@ function applyDeckPayload(payload, source) {
   const cartridges = Array.isArray(payload?.cartridges) ? payload.cartridges : [];
   state.deck = {
     strategiesDir: payload?.strategiesDir || "",
-    totalAllocationUsd: payload?.totalAllocationUsd ?? cartridges.reduce((sum, row) => sum + (+row.allocationUsd || 0), 0),
+      totalAllocationUsd: payload?.totalAllocationUsd ?? cartridges.filter((row) => row.enabled).reduce((sum, row) => sum + (+row.allocationUsd || 0), 0),
     cartridges,
     source,
   };
@@ -787,7 +788,7 @@ function renderParamControl(field, value) {
     }).join("");
     return `<label class="param-row">${label}<select data-param="${key}">${options}</select></label>`;
   }
-  if (type === "number") {
+  if (type === "number" || type === "integer") {
     const min = field.min == null ? "" : ` min="${esc(field.min)}"`;
     const max = field.max == null ? "" : ` max="${esc(field.max)}"`;
     const step = field.step == null ? ` step="any"` : ` step="${esc(field.step)}"`;
@@ -923,27 +924,48 @@ async function exportCartridge(id) {
   toast("已导出磁带");
 }
 
+function safeCartridgeId(name) {
+  let id = String(name || "custom-cartridge").replace(/\.(json|mjs)$/i, "").replace(/[^a-zA-Z0-9._-]+/g, "-");
+  if (!/^[a-zA-Z0-9]/.test(id)) id = `c${id}`;
+  return (id || "custom-cartridge").slice(0, 80);
+}
+
+function nextCloneId(id) {
+  const base = safeCartridgeId(id);
+  const existing = new Set(loadedCartridges().map((row) => row.id));
+  let candidate = `${base}-copy`.slice(0, 80);
+  let n = 2;
+  while (existing.has(candidate)) {
+    const suffix = `-copy-${n++}`;
+    candidate = `${base.slice(0, Math.max(1, 80 - suffix.length))}${suffix}`;
+  }
+  return candidate;
+}
+
 async function importCartridgePayload({ fileName, content }) {
   const lower = String(fileName || "").toLowerCase();
   const body = { filename: fileName, content, overwrite: false };
   if (lower.endsWith(".mjs")) {
-    const id = fileName.replace(/\.mjs$/i, "").replace(/[^\w.-]+/g, "-") || "custom-cartridge";
+    const id = safeCartridgeId(fileName);
+    const scriptFilename = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}\.mjs$/.test(fileName) ? fileName : `${id}.mjs`;
     body.filename = `${id}.json`;
     body.content = JSON.stringify({
       schemaVersion: 1, id, name: id, version: "0.0.1", kind: "custom",
-      builtin: false, entry: fileName, enabled: false, mode: "paper", allocationUsd: 0,
+      builtin: false, entry: `./${scriptFilename}`, enabled: false, mode: "paper", allocationUsd: 0,
       risk: { maxLeverage: 1, stopLossPct: 3, maxDrawdownPct: 10, nativeStopLoss: true },
       params: {}, paramSchema: [],
     });
-    body.scriptFilename = fileName;
+    body.scriptFilename = scriptFilename;
     body.scriptContent = content;
   } else {
     try {
       const parsed = JSON.parse(content);
-      if (parsed?.cartridge && parsed?.script) {
-        body.content = JSON.stringify(parsed.cartridge);
-        body.scriptFilename = parsed.scriptFilename || `${parsed.cartridge.id || "custom"}.mjs`;
+      const cart = parsed?.cartridge && parsed?.schemaVersion != null ? parsed.cartridge : parsed;
+      if (cart?.id) body.filename = `${cart.id}.json`;
+      if (parsed?.script) {
         body.scriptContent = typeof parsed.script === "string" ? parsed.script : parsed.script?.content;
+        const entryName = String(cart?.entry || "").replace(/^\.\//, "");
+        body.scriptFilename = parsed.scriptFilename || entryName || `${cart.id}.mjs`;
       }
     } catch {}
   }
@@ -1307,7 +1329,8 @@ function renderDepthLadder(book) {
     <div class="ladder-bids">${bids.map((lv) => row(lv, "bid")).join("")}</div>`;
   root.querySelectorAll(".ladder-row").forEach((el) => {
     const bar = el.querySelector(".bar");
-    if (bar) bar.style.width = `${el.dataset.depth}%`;
+    const pct = Math.max(0, Math.min(100, Math.round(+el.dataset.depth || 0)));
+    if (bar) bar.className = `bar bar-w-${pct}`;
   });
 }
 
@@ -1604,8 +1627,9 @@ document.body.addEventListener("click", async (ev) => {
   if (cloneId) {
     ev.stopPropagation();
     try {
-      await api("/api/strategies/clone", { method: "POST", body: { id: cloneId } });
+      const cloned = await api("/api/strategies/clone", { method: "POST", body: { id: cloneId, newId: nextCloneId(cloneId) } });
       await refreshStrategies();
+      if (cloned?.cartridge?.id) state.selectedCartridgeId = cloned.cartridge.id;
       renderStrategyDeck();
       toast("已克隆磁带");
     } catch (e) { toast(e.message); }

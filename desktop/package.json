@@ -16,7 +16,7 @@
     "start": "electron .",
     "engine": "node engine/server.mjs",
     "pretest": "node scripts/vendor-charts.mjs",
-    "test": "node scripts/smoke.mjs && node test/strategy-deck.test.mjs",
+    "test": "node scripts/smoke.mjs && node --test --test-concurrency=1 test/*.test.mjs",
     "prestart": "node scripts/vendor-charts.mjs",
     "dist": "node scripts/build-dmg.mjs",
     "dist:win": "node scripts/build-win.mjs",
