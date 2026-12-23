@@ -15,8 +15,12 @@ import {desktopStatus,loadDesktopSettings,openDataDir,saveDesktopSettings,applyP
 import {createTelemetryPusher} from './telemetry.mjs';
 import {buildPnlHistory} from './history.mjs';
 import {loadCandles,normalizeSymbol} from './candles.mjs';
-import {ensureDataDir,resolveDataDir} from './paths.mjs';
+import {ensureDataDir,ensureStrategiesDir,resolveDataDir} from './paths.mjs';
 import {V2PaperRuntime} from './v2-paper-runtime.mjs';
+import {CartridgeManager} from './cartridges.mjs';
+import {CartridgeRuntime,v2ParamsFromCartridges} from './cartridge-runtime.mjs';
+import {LiveProtectionSession,localPositionsFromLedger} from './live-protection.mjs';
+import {OkxLiveClient} from './okx-live-client.mjs';
 
 const code=()=>randomBytes(24).toString('base64url');
 const mime={
@@ -82,6 +86,10 @@ export class Desk {
     this.server=createServer((req,res)=>void this.route(req,res));
     this.server.requestTimeout=20000;this.server.headersTimeout=10000;this.server.keepAliveTimeout=2000;
     this.v2Paper=null;
+    this.cartridges=null;
+    this.cartridgeRuntime=null;
+    this.liveProtection=new LiveProtectionSession();
+    this.mockOkxTransport=null;
   }
   v2Status(){
     return this.v2Paper?this.v2Paper.status():null;
@@ -111,36 +119,105 @@ export class Desk {
     }
     return history;
   }
+  cartridgePayload(){
+    if(this.cartridgeRuntime)return this.cartridgeRuntime.listWithRuntime();
+    if(this.cartridges)return this.cartridges.list().map((cart)=>({...cart,runtime:null}));
+    return [];
+  }
+  strategiesPayload(){
+    const dataDir=ensureDataDir(resolveDataDir());
+    const cartridges=this.cartridgePayload();
+    return {
+      strategiesDir:this.cartridges?.dir||ensureStrategiesDir(dataDir),
+      totalAllocationUsd:cartridges.filter((c)=>c.enabled).reduce((n,c)=>n+Number(c.allocationUsd||0),0),
+      cartridges,
+    };
+  }
+  liveOkxClient(){
+    if(this.mockOkxTransport)return new OkxLiveClient({transport:this.mockOkxTransport});
+    const ex=this.engine?.feed?.clients?.get('okx')||this.engine?.broker?.clients?.get('okx');
+    if(ex?.apiKey)return new OkxLiveClient({exchange:ex});
+    return null;
+  }
+  bindEngineProtection(){
+    if(!this.engine)return;
+    const funding=this.cartridges?.exists('v1-funding-arb')?this.cartridges.get('v1-funding-arb'):null;
+    this.engine.liveProtection=this.liveProtection;
+    this.engine.onProtectionReconcile=async(reason)=>this.reconcileProtection(reason);
+    this.engine.exec.protection=this.liveProtection;
+    this.engine.exec.cartridgeRisk=funding?.risk||{nativeStopLoss:true,stopLossPct:2};
+    const client=this.liveOkxClient();
+    if(client)this.liveProtection.setClient(client);
+  }
+  async reconcileProtection(reason='manual'){
+    const client=this.liveOkxClient();
+    if(client)this.liveProtection.setClient(client);
+    if(this.cartridgeRuntime){
+      const result=await this.cartridgeRuntime.reconcile(reason);
+      return result;
+    }
+    if(!this.engine?.live)return {ok:true,skipped:true,reason};
+    const local=localPositionsFromLedger(this.engine.db.positions(this.engine.scope));
+    this.liveProtection.rememberLocal(local);
+    return this.liveProtection.reconcile({localPositions:local});
+  }
+  async ensureCartridges(){
+    const dataDir=ensureDataDir(resolveDataDir());
+    ensureStrategiesDir(dataDir);
+    const liveMode=this.engine?.c?.mode==='live';
+    if(!this.cartridges){
+      this.cartridges=new CartridgeManager({
+        dataDir,
+        liveMode,
+        onChange:(cart)=>this.hotApplyCartridge(cart),
+      });
+    }else{
+      this.cartridges.liveMode=liveMode;
+      this.cartridges.seed(liveMode);
+    }
+    if(!this.cartridgeRuntime){
+      this.cartridgeRuntime=new CartridgeRuntime({
+        dataDir,
+        manager:this.cartridges,
+        protection:this.liveProtection,
+        getMarket:()=>this.v2Paper?.market?.()||{quotes:{},bars4h:{},bars1d:{},specs:{}},
+        getV2:()=>this.v2Status(),
+        getV1Positions:()=>this.engine?.db?.positions(this.engine.scope)||[],
+        getEngineMode:()=>this.engine?.c?.mode||'paper',
+        getLiveClient:()=>this.liveOkxClient(),
+      });
+      await this.cartridgeRuntime.start();
+    }
+    this.v2Paper?.applyCartridgeParams(v2ParamsFromCartridges(this.cartridges.list()));
+    this.bindEngineProtection();
+  }
+  hotApplyCartridge(cart){
+    this.cartridgeRuntime?.hotApply(cart);
+    this.v2Paper?.applyCartridgeParams(v2ParamsFromCartridges(this.cartridges?.list()||[]));
+    this.bindEngineProtection();
+  }
   statePayload(){
     const snap=this.engine.snapshot();
     const v2=this.v2Status();
-    if(this.engine?.c?.mode==='paper'&&v2){
-      snap.v2=v2;
-      if(v2.ready&&v2.blended){
-        snap.risk={
-          ...snap.risk,
-          dailyPnl:v2.blended.pnlUsd,
-          dailyUnrealizedPnl:v2.blended.pnlUsd,
-          totalExposureUsd:v2.blended.grossUsd,
-        };
-      }
+    snap.v2=v2;
+    snap.cartridges=this.cartridgePayload();
+    if(this.engine?.c?.mode==='paper'&&v2?.ready&&v2.blended){
+      snap.risk={
+        ...snap.risk,
+        dailyPnl:v2.blended.pnlUsd,
+        dailyUnrealizedPnl:v2.blended.pnlUsd,
+        totalExposureUsd:v2.blended.grossUsd,
+      };
     }
     return snap;
   }
   async syncV2Paper(){
-    const want=this.engine?.c?.mode==='paper';
-    if(want){
-      if(!this.v2Paper){
-        this.v2Paper=new V2PaperRuntime({dataDir:ensureDataDir(resolveDataDir())});
-        await this.v2Paper.start();
-      }
-      this.v2Paper.setRunning(!!this.engine?.running);
-      return;
+    if(!this.v2Paper){
+      this.v2Paper=new V2PaperRuntime({dataDir:ensureDataDir(resolveDataDir())});
+      await this.v2Paper.start();
     }
-    if(this.v2Paper){
-      await this.v2Paper.stop();
-      this.v2Paper=null;
-    }
+    this.v2Paper.setRunning(true);
+    await this.ensureCartridges();
   }
   async boot(){
     const last=this.db.preference('last');
@@ -178,7 +255,8 @@ export class Desk {
       connected:Object.keys(this.keys),remember:!!this.db.preference('vault'),auto:!!this.db.preference('auto'),
       lastLive,liveOpen:this.db.positions('live').length,livePending:this.db.pending('live').length,
       desktop:desktopStatus(this.db,{telemetry:this.pusher.state,hasTelemetryToken:!!this.telemetryToken}),
-      v2:this.v2Status()};
+      v2:this.v2Status(),
+      cartridges:this.cartridgePayload()};
   }
   desktopInfo(){
     return desktopStatus(this.db,{telemetry:this.pusher.state,hasTelemetryToken:!!this.telemetryToken});
@@ -212,7 +290,7 @@ export class Desk {
     }
     if(path==='/api/pause'||path==='/api/resume'){
       e.setRunning(path==='/api/resume');
-      this.v2Paper?.setRunning(e.running);
+      this.v2Paper?.setRunning(true);
       if(e.live)this.db.preference('auto',!!this.db.preference('vault')&&e.running);
     }else if(path==='/api/close'){e.requestClose(d.id)}
     else if(path==='/api/check'){await e.exec.recheck(d.id)}
@@ -220,7 +298,11 @@ export class Desk {
       if(d.confirm!==d.id)throw problem('请确认手动接管的记录');
       e.exec.handoff(d.id);
     }else if(path==='/api/funding'){await e.syncFunding(d.id)}
-    else if(path==='/api/recover'){return await e.recover('manual')}
+    else if(path==='/api/recover'){
+      const recovered=await e.recover('manual');
+      const protection=recovered?.protection||await this.reconcileProtection('recover');
+      return {...recovered,protection};
+    }
     else if(path==='/api/forget'){
       if(e.live&&e.exec.busy)throw problem('请等待本笔成交核对完毕');
       this.db.tx(()=>{this.db.preference('vault',null);this.db.preference('auto',false)});
@@ -232,7 +314,25 @@ export class Desk {
       if(d.telemetryEnabled===true&&!this.telemetryToken)throw problem('请填写看板写入令牌');
       return this.desktopInfo();
     }else if(path==='/api/desktop/open'){
-      return openDataDir();
+      return openDataDir(resolveDataDir(),d||{});
+    }else if(path==='/api/strategies/update'){
+      const id=d.id||d.cartridge?.id;
+      const patch=d.patch&&typeof d.patch==='object'?d.patch:d;
+      const saved=this.cartridges.update(id,patch);
+      this.hotApplyCartridge(saved);
+      return {ok:true,cartridge:{...saved,runtime:this.cartridgeRuntime?.runtime.get(saved.id)||null}};
+    }else if(path==='/api/strategies/import'){
+      const saved=this.cartridges.importCartridge(d);
+      return {ok:true,cartridge:saved};
+    }else if(path==='/api/strategies/clone'){
+      const saved=this.cartridges.clone(d.id,{newId:d.newId,name:d.name});
+      return {ok:true,cartridge:saved};
+    }else if(path==='/api/strategies/delete'){
+      return this.cartridges.remove(d.id);
+    }else if(path==='/api/strategies/reset'){
+      const saved=this.cartridges.reset(d.id);
+      this.hotApplyCartridge(saved);
+      return {ok:true,cartridge:saved};
     }else throw problem('请求不存在');
     return {ok:true};
   }
@@ -275,6 +375,12 @@ export class Desk {
       if(req.method==='GET'){
         if(path==='/api/meta')return send(200,this.meta());
         if(path==='/api/desktop')return send(200,this.desktopInfo());
+        if(path==='/api/strategies')return send(200,this.strategiesPayload());
+        if(path==='/api/strategies/export'){
+          const id=url.searchParams.get('id');
+          if(!id)throw problem('请提供策略 ID');
+          return send(200,this.cartridges.exportCartridge(id));
+        }
         if(path==='/api/sample')return send(200,sample());
         if(path==='/api/depth'){
           const b=e.feed.books.get(url.searchParams.get('id'));
@@ -329,6 +435,7 @@ export class Desk {
     this.pusher.stop();
     this.server.closeAllConnections();
     if(this.server.listening)await new Promise(r=>this.server.close(r));
+    if(this.cartridgeRuntime){await this.cartridgeRuntime.stop();this.cartridgeRuntime=null}
     if(this.v2Paper){await this.v2Paper.stop();this.v2Paper=null}
     await this.engine?.close();this.db.close();this.keys={};this.telemetryToken='';
   }

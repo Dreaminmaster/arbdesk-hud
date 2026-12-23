@@ -32,6 +32,8 @@ export class Executor{
   constructor({ledger,broker,scope,cfg,books,active=()=>true}){
     this.db=ledger;this.broker=broker;this.scope=scope;this.c=cfg;this.books=books;this.active=active;
     this.busy=false;
+    this.protection=null;
+    this.cartridgeRisk=null;
   }
   locked(){return this.db.pending(this.scope).length>0}
   create(row,close=null) {
@@ -272,10 +274,14 @@ export class Executor{
         quote:job.quote,opened:job.created,until:job.until,exitBps:job.exitBps,entryBuy,entrySell,entryFees:fees,
         feesEstimated,qty,legs:job.legs,accounts:job.accounts,expectedFunding:job.expectedFunding,
         baseCharge:a.leg.kind==='spot'?Math.max(0,a.receipt.baseFee||(!a.receipt.fees.length?mul(qty,a.leg.fee):0)):0};
-      return this.db.tx(()=>{
+      const opened=this.db.tx(()=>{
         this.db.save('positions',p,true);
         return this.finish(job,'opened',{qty,feesEstimated,delta,note});
       });
+      if(!this.broker.paper&&this.protection&&this.cartridgeRisk?.nativeStopLoss!==false){
+        try{await this.attachNativeStops(p)}catch(e){this.db.log(this.scope,'warn','交易所止损未挂上 · '+fault(e))}
+      }
+      return opened;
     }
     const p=this.db.get('positions',job.positionId);
     if(!p||p.state!=='open'||qty>p.qty+1e-12)return this.review(job,'持仓记录与平仓数量不符');
@@ -288,6 +294,25 @@ export class Executor{
       const paperFunding=this.broker.paper&&p.legs.some(l=>l.kind==='swap')?mul(p.paperFunding||0,ratio):null;
       return this.finish(job,'closed',{qty,net:pnl,paperFunding,missedRates:p.missedRates,feesEstimated:feesEstimated||p.feesEstimated,delta,note:note+' · 资金费单列'});
     });
+  }
+  async attachNativeStops(position){
+    if(!this.protection||this.broker.paper)return [];
+    const attached=[];
+    const stopLossPct=Number(this.cartridgeRisk?.stopLossPct??2);
+    for(const leg of position.legs||[]){
+      if(leg.kind==='spot'||leg.venue!=='okx')continue;
+      const dir=leg.side==='buy'?1:-1;
+      const entryPx=dir===1?position.entryBuy:position.entrySell;
+      const instId=String(leg.symbol||'').includes('-')?leg.symbol:String(leg.symbol||'').replace('/','-')+'-SWAP';
+      const client=this.protection.client;
+      const spec=client?.specFor?.(instId)||{instId,ctVal:leg.unit||1,ctMult:1,lotSz:0.01,minSz:0.01,tickSz:leg.tick||0.1};
+      const sz=Math.abs(Number(position.qty||0)/(Number(leg.unit)||1));
+      const result=await this.protection.attachStopLoss({
+        instId,dir,sz,entryPx,spec,stopLossPct,
+      });
+      attached.push(result);
+    }
+    return attached;
   }
   async recheck(id){
     const job=this.db.get('jobs',id);

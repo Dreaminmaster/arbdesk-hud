@@ -19,3 +19,13 @@ export function ensureDataDir(dir=resolveDataDir()){
 export function sqlitePath(dir=resolveDataDir()){
   return join(dir,'arbdesk.sqlite');
 }
+
+export function strategiesDir(dir=resolveDataDir()){
+  return join(dir,'strategies');
+}
+
+export function ensureStrategiesDir(dir=resolveDataDir()){
+  const target=strategiesDir(ensureDataDir(dir));
+  mkdirSync(target,{recursive:true});
+  return target;
+}
