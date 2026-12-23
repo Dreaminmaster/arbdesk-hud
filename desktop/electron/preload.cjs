@@ -7,4 +7,5 @@ contextBridge.exposeInMainWorld('arbdeskDesktop',{
   loadCredentials:()=>ipcRenderer.invoke('arbdesk:load-credentials'),
   clearCredentials:()=>ipcRenderer.invoke('arbdesk:clear-credentials'),
   platform:process.platform,
+  isMac:process.platform==='darwin',
 });

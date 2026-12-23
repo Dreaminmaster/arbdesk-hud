@@ -3,7 +3,7 @@ const STRATEGY_LABEL = {
   spot: "跨所现货", cycle: "三角 / 四边", basket: "跨所三角", basis: "期现基差",
   reverse: "反向基差", funding: "资金费率", spread: "双永续价差", calendar: "交割跨期",
 };
-const MODE_LABEL = { live: "实盘", paper: "行情", demo: "演示" };
+const MODE_LABEL = { live: "LIVE", paper: "PAPER", demo: "DEMO" };
 const STATE_LABEL = {
   running: "在途", done: "完成", opened: "已开仓", closed: "已平仓", empty: "未成交",
   trimmed: "已纠偏", review: "待核", manual: "人工接管", open: "持仓中",
@@ -43,24 +43,39 @@ const state = {
   meta: null,
   snap: null,
   view: "desk",
-  tab: "access",
+  tab: "venues",
+  blotter: "positions",
   selectedStrategies: new Set(),
   drawer: null,
-  chartMode: "pnl",
+  chartMode: "market",
   pnlTf: "1h",
   pnlSeries: "area",
   fitChart: true,
+  fitPnl: true,
   mktTf: "15m",
   symbol: "",
+  symbolLocked: false,
   selectedId: null,
   entryPrice: null,
   pnl: null,
   candles: null,
   depth: null,
   chart: null,
+  pnlChart: null,
 };
 
 const $ = (id) => document.getElementById(id);
+
+function detectMac() {
+  if (desktop?.isMac || desktop?.platform === "darwin") return true;
+  const plat = String(navigator.platform || "");
+  const ua = String(navigator.userAgent || "");
+  return /Mac|iPhone|iPad|iPod/i.test(plat) || /Mac OS X|Macintosh/i.test(ua);
+}
+
+function applyPlatformChrome() {
+  document.documentElement.classList.toggle("is-mac", detectMac());
+}
 
 function toast(text) {
   const el = $("toast");
@@ -73,6 +88,10 @@ function toast(text) {
 function num(v, d = 2) {
   if (v == null || v === "" || !Number.isFinite(+v)) return "—";
   return (+v).toLocaleString("zh-CN", { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+function usdt(v, d = 2) {
+  const text = num(v, d);
+  return text === "—" ? "—" : `${text} USDT`;
 }
 function qty(v) {
   if (v == null || !Number.isFinite(+v)) return "—";
@@ -122,8 +141,10 @@ function legsText(legs = []) {
 function pairOf(symbol) {
   const raw = String(symbol || "").toUpperCase();
   if (!raw) return "";
-  const spot = raw.split(":")[0];
-  return spot.includes("/") ? spot : `${spot}/USDT`;
+  const spot = raw.split(":")[0].replace(/-SWAP$/, "");
+  if (spot.includes("/")) return spot;
+  if (spot.includes("-")) return spot.replace("-", "/");
+  return `${spot}/USDT`;
 }
 
 function positionSymbol(p) {
@@ -157,17 +178,49 @@ function legsDesk(legs = []) {
   return `${left} · ${right}`;
 }
 
+function v2SpotSymbol(symbol) {
+  const raw = String(symbol || "").toUpperCase();
+  const base = raw.split("-")[0];
+  return base ? `${base}/USDT` : pairOf(raw);
+}
+
+function firstActiveSymbol() {
+  const v2 = state.snap?.v2?.openPositions || [];
+  if (v2.length) return v2SpotSymbol(v2[0].symbol);
+  const live = state.snap?.positions || [];
+  if (live.length) return positionSymbol(live[0]);
+  return "";
+}
+
+function venueLatencyMs() {
+  const books = state.snap?.books || [];
+  if (!books.length) return null;
+  const lags = books.map((b) => Date.now() - (b.at || Date.now())).filter((n) => Number.isFinite(n));
+  if (!lags.length) return null;
+  return Math.max(0, Math.round(Math.max(...lags)));
+}
+
 function setView(view) {
   state.view = view;
   document.querySelectorAll(".nav-item").forEach((btn) => btn.classList.toggle("active", btn.dataset.view === view));
   document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === `view-${view}`));
-  $("config-bar").classList.toggle("hidden", view !== "config");
+  $("config-bar").classList.toggle("hidden", view !== "accounts");
+  if (view === "strategy") renderV2Panels();
+  if (view === "accounts") renderAccounts();
 }
 
 function setTab(tab) {
   state.tab = tab;
   document.querySelectorAll(".subtab").forEach((btn) => btn.classList.toggle("active", btn.dataset.tab === tab));
   document.querySelectorAll(".tab").forEach((el) => el.classList.toggle("active", el.id === `tab-${tab}`));
+}
+
+function setBlotter(name) {
+  state.blotter = name;
+  document.querySelectorAll(".blotter-tab").forEach((btn) => btn.classList.toggle("active", btn.dataset.blotter === name));
+  $("blotter-positions").classList.toggle("hidden", name !== "positions");
+  $("blotter-routes").classList.toggle("hidden", name !== "routes");
+  $("blotter-jobs").classList.toggle("hidden", name !== "jobs");
 }
 
 function renderHeader() {
@@ -184,17 +237,19 @@ function renderHeader() {
   }
   const venues = (meta?.cfg?.venues || []).join(" · ") || "—";
   $("venue-line").textContent = venues.toUpperCase();
+  const lag = venueLatencyMs();
+  $("latency-line").textContent = lag == null ? "— ms" : `${lag} ms`;
   const running = !!snap?.running;
   const link = snap?.link;
   $("run-line").textContent = !snap?.ready ? "连接中" : link === "down" || link === "recovering" ? "重连中" : (running ? "运行中" : "已暂停");
   $("btn-run").textContent = running ? "暂停" : "启动";
   const v2 = snap?.v2?.ready ? snap.v2 : null;
   const bal = v2?.blended?.equity ?? availableBalance(snap);
-  $("kpi-balance").textContent = snap ? num(bal) : "—";
-  $("kpi-exposure").textContent = snap ? num(v2?.blended?.grossUsd ?? snap.risk?.totalExposureUsd) : "—";
+  $("kpi-balance").textContent = snap ? usdt(bal) : "—";
+  $("kpi-exposure").textContent = snap ? usdt(v2?.blended?.grossUsd ?? snap.risk?.totalExposureUsd) : "—";
   const pnl = v2?.blended?.pnlUsd ?? snap?.risk?.dailyPnl;
-  $("kpi-pnl").textContent = snap ? num(pnl) : "—";
-  $("kpi-pnl").className = `kpi-value ${pnlClass(pnl)}`;
+  $("kpi-pnl").textContent = snap ? usdt(pnl, 4) : "—";
+  $("kpi-pnl").className = `kpi-value mono ${pnlClass(pnl)}`;
   $("kpi-positions").textContent = String((v2?.openPositions || snap?.positions || []).length);
   $("kpi-routes").textContent = String(v2 ? Object.keys(v2.pairs || {}).length : (snap?.routeCount || 0));
   $("scan-line").textContent = snap ? `扫描 ${snap.scans || 0} · ${snap.elapsed || 0} ms` : "扫描 —";
@@ -205,28 +260,22 @@ function emptyRow(cols, text) {
   return `<tr><td class="empty" colspan="${cols}">${text}</td></tr>`;
 }
 
-function v2SpotSymbol(symbol) {
-  const raw = String(symbol || "").toUpperCase();
-  const base = raw.split("-")[0];
-  return base ? `${base}/USDT` : pairOf(raw);
-}
-
 function renderPositions() {
-  const v2rows = state.snap?.v2?.ready ? (state.snap.v2.openPositions || []) : null;
+  const v2rows = (state.snap?.mode === "paper" && state.snap?.v2?.ready) ? (state.snap.v2.openPositions || []) : null;
   if (v2rows) {
     $("pos-count").textContent = String(v2rows.length);
     $("positions-body").innerHTML = v2rows.length ? v2rows.map((p) => {
       const symbol = v2SpotSymbol(p.symbol);
       const selected = state.selectedId === `${p.sleeve}:${p.symbol}` ? " selected" : "";
-      return `<tr data-kind="v2-position" data-id="${p.sleeve}:${p.symbol}" data-symbol="${symbol}" class="${selected}">
-        <td>${p.symbol || "—"}</td>
+      return `<tr data-kind="v2-position" data-id="${p.sleeve}:${p.symbol}" data-symbol="${symbol}" data-entry="${p.avgPx ?? ""}" class="${selected}">
+        <td>${symbol}</td>
         <td>${p.sleeve === "C" ? "Sleeve C 统计套利" : "Sleeve B 趋势"}</td>
         <td>${p.side === "long" ? "多" : "空"} ${p.symbol || ""}</td>
         <td class="num">${qty(p.qty)}</td>
-        <td class="num">${num(Math.abs(+p.qty || 0) * (+p.avgPx || 0))}</td>
+        <td class="num">${num(Math.abs(+p.qty || 0) * (+p.avgPx || 0))} USDT</td>
         <td class="num">${num(p.avgPx, 4)} / ${p.markPx == null ? "—" : num(p.markPx, 4)}</td>
         <td class="num">${p.stopTriggerPx == null ? "—" : num(p.stopTriggerPx, 4)}</td>
-        <td class="num ${pnlClass(p.unrealPnlUsd)}">${p.unrealPnlUsd == null ? "—" : num(p.unrealPnlUsd, 4)}</td>
+        <td class="num ${pnlClass(p.unrealPnlUsd)}">${p.unrealPnlUsd == null ? "—" : `${num(p.unrealPnlUsd, 4)} USDT`}</td>
         <td></td>
       </tr>`;
     }).join("") : emptyRow(9, "无持仓");
@@ -240,15 +289,15 @@ function renderPositions() {
     const funding = p.fundingActual ?? p.paperFunding;
     const mtm = p.signal?.mtm;
     const selected = state.selectedId === p.id ? " selected" : "";
-    return `<tr data-kind="position" data-id="${p.id}" data-symbol="${positionSymbol(p)}" class="${selected}">
+    return `<tr data-kind="position" data-id="${p.id}" data-symbol="${positionSymbol(p)}" data-entry="${p.entryBuy ?? ""}" class="${selected}">
       <td>${positionSymbol(p) || p.route || "—"}</td>
       <td>${STRATEGY_LABEL[p.type] || p.type || "—"}</td>
       <td>${legsDesk(p.legs)}</td>
       <td class="num">${qty(p.qty)}</td>
-      <td class="num">${num(notional)}</td>
+      <td class="num">${num(notional)} USDT</td>
       <td class="num">${num(p.entryBuy, 4)} / ${mark == null ? "—" : num(mark, 4)}</td>
       <td class="num ${pnlClass(funding)}">${funding == null ? "—" : num(funding, 4)}</td>
-      <td class="num ${pnlClass(mtm)}">${mtm == null ? "—" : num(mtm, 4)}</td>
+      <td class="num ${pnlClass(mtm)}">${mtm == null ? "—" : `${num(mtm, 4)} USDT`}</td>
       <td>
         <button class="btn ghost" data-detail="${p.id}" type="button">详情</button>
         <button class="btn ghost" data-close="${p.id}" type="button">平仓</button>
@@ -330,6 +379,93 @@ function renderAccounts() {
   `;
   $("data-dir").textContent = desk.dataDir || "—";
   $("sqlite-path").textContent = desk.sqlitePath || "—";
+}
+
+function dirLabel(dir) {
+  if (+dir > 0) return { text: "多", cls: "long" };
+  if (+dir < 0) return { text: "空", cls: "short" };
+  return { text: "平", cls: "" };
+}
+
+function zGauge(z) {
+  const n = Number.isFinite(+z) ? +z : 0;
+  const clamped = Math.max(-4, Math.min(4, n));
+  const pct = Math.abs(clamped) / 4 * 50;
+  const side = clamped >= 0 ? "pos" : "neg";
+  return `<div class="z-gauge"><i class="th-l"></i><i class="th-r"></i><i class="mid"></i><i class="fill ${side}" style="width:${pct}%"></i></div>`;
+}
+
+function v2ModeBadge() {
+  const mode = state.snap?.mode || state.meta?.cfg?.mode;
+  if (mode === "live") return { text: "LIVE", cls: "live" };
+  if (mode === "paper") return { text: "PAPER", cls: "paper" };
+  return { text: "DEMO", cls: "demo" };
+}
+
+function renderV2Markup({ full = false } = {}) {
+  const v2 = state.snap?.v2 || state.meta?.v2 || {};
+  const pairs = v2.pairs || {};
+  const keys = Object.keys(pairs);
+  const pairRows = (keys.length ? keys : ["ETH/BTC", "SOL/ETH", "ARB/OP", "LTC/BCH", "AAVE/UNI", "AVAX/NEAR"]).map((key) => {
+    const row = pairs[key] || {};
+    const dir = dirLabel(row.dir);
+    return `<div class="v2-pair">
+      <span class="name">${key}</span>
+      ${zGauge(row.z)}
+      <span class="mono ${pnlClass(row.z)}">${row.z == null ? "—" : num(row.z, 2)}</span>
+      <span class="mono muted">${row.beta == null ? "—" : num(row.beta, 2)}</span>
+      <span class="dir-badge ${dir.cls}">${dir.text}</span>
+    </div>`;
+  }).join("");
+  const breakoutTone = (breakout, dir) => {
+    const text = String(breakout || "").toLowerCase();
+    if (text.includes("long") || text.includes("up") || +dir > 0) return "up";
+    if (text.includes("short") || text.includes("down") || +dir < 0) return "down";
+    return "";
+  };
+  const breakouts = v2.bBreakouts || [];
+  const chips = breakouts.length ? breakouts.map((b) => {
+    const tone = breakoutTone(b.breakout, b.dir);
+    return `<span class="bo-chip ${tone}">${pairOf(b.symbol)} ${b.breakout || "—"}</span>`;
+  }).join("") : `<span class="muted">Sleeve B 暂无突破</span>`;
+  const sleeveB = Object.entries(v2.sleeves?.B?.symbols || {}).slice(0, 17).map(([sym, row]) => {
+    const tone = row.breakout && row.breakout !== "inside" ? breakoutTone(row.breakout, row.dir) : "";
+    return `<span class="bo-chip ${tone}">${sym.replace("-USDT-SWAP", "")} ${row.breakout || "inside"}</span>`;
+  }).join("") || chips;
+  if (full) {
+    return `<div class="v2-split">
+      <div class="v2-col">
+        <div class="v2-section-title">SLEEVE C · 6 对 Z-Score · ±2.0</div>
+        ${pairRows}
+        <div class="kv"><span>Sleeve C 权益</span><b class="mono">${usdt(v2.sleeves?.C?.equity, 2)}</b></div>
+      </div>
+      <div class="v2-col">
+        <div class="v2-section-title">SLEEVE B · 1D 趋势突破</div>
+        <div class="v2-breakouts">${sleeveB}</div>
+        <div class="kv"><span>Sleeve B 权益</span><b class="mono">${usdt(v2.sleeves?.B?.equity, 2)}</b></div>
+        <div class="kv"><span>合并权益</span><b class="mono">${usdt(v2.blended?.equity, 2)}</b></div>
+        <div class="kv"><span>合并盈亏</span><b class="mono ${pnlClass(v2.blended?.pnlUsd)}">${usdt(v2.blended?.pnlUsd, 4)}</b></div>
+      </div>
+    </div>`;
+  }
+  return `
+    <div class="v2-section-title">SLEEVE C · 6 对 Z-Score · ±2.0</div>
+    ${pairRows}
+    <div class="v2-section-title">SLEEVE B · 1D 突破</div>
+    <div class="v2-breakouts">${chips}</div>
+  `;
+}
+
+function renderV2Panels() {
+  const badge = v2ModeBadge();
+  for (const id of ["v2-mode-badge", "v2-mode-badge-full"]) {
+    const el = $(id);
+    if (!el) continue;
+    el.textContent = badge.text;
+    el.className = `badge ${badge.cls}`;
+  }
+  if ($("v2-desk-panel")) $("v2-desk-panel").innerHTML = renderV2Markup({ full: false });
+  if ($("v2-full-panel")) $("v2-full-panel").innerHTML = renderV2Markup({ full: true });
 }
 
 function fillVenueSelect(venues) {
@@ -448,10 +584,10 @@ async function showPosition(id) {
     <div class="drawer-section"><h4>各腿入场</h4>${legs}</div>
     <div class="drawer-section">
       <div class="kv"><span>数量</span><span>${qty(p.qty)}</span></div>
-      <div class="kv"><span>实际交易金额</span><span>${num((p.qty || 0) * (p.entryBuy || 0))}</span></div>
+      <div class="kv"><span>实际交易金额</span><span>${usdt((p.qty || 0) * (p.entryBuy || 0))}</span></div>
       <div class="kv"><span>已核对资金费</span><span>${p.fundingActual == null ? "—" : num(p.fundingActual, 4)}</span></div>
       <div class="kv"><span>计划退出</span><span>${ts(p.until)}</span></div>
-      <div class="kv"><span>预估盈亏</span><span>${p.signal?.mtm == null ? "—" : num(p.signal.mtm, 4)}</span></div>
+      <div class="kv"><span>预估盈亏</span><span>${p.signal?.mtm == null ? "—" : usdt(p.signal.mtm, 4)}</span></div>
     </div>
     <div class="actions">
       <button class="btn" data-funding="${p.parent || p.id}" type="button">同步资金费</button>
@@ -549,11 +685,17 @@ function candidateSymbols() {
 function renderSymbolSwitch() {
   const sel = $("symbol-switch");
   const symbols = candidateSymbols();
-  if (!state.symbol) state.symbol = (symbols.includes("BTC/USDT") ? "BTC/USDT" : symbols[0]) || pairOf(state.meta?.cfg?.symbols?.[0]) || "BTC/USDT";
-  const current = sel.value;
+  if (!state.symbolLocked) {
+    const first = firstActiveSymbol();
+    if (first) state.symbol = first;
+  }
+  if (!state.symbol) state.symbol = symbols[0] || pairOf(state.meta?.cfg?.symbols?.[0]) || "BTC/USDT";
   sel.innerHTML = symbols.map((s) => `<option value="${s}">${s}</option>`).join("") || `<option value="${state.symbol}">${state.symbol}</option>`;
   sel.value = symbols.includes(state.symbol) ? state.symbol : (symbols[0] || state.symbol);
-  if (current && current !== sel.value) sel.value = state.symbol;
+  if (!symbols.includes(state.symbol) && state.symbol) {
+    sel.innerHTML = `<option value="${state.symbol}">${state.symbol}</option>` + sel.innerHTML;
+    sel.value = state.symbol;
+  }
   $("depth-symbol").textContent = state.symbol || "—";
 }
 
@@ -569,27 +711,41 @@ function setChartLegendLabels(mode) {
 
 function setChartMode(mode) {
   state.chartMode = mode;
-  document.querySelectorAll(".chart-tab").forEach((btn) => btn.classList.toggle("active", btn.dataset.chart === mode));
-  $("pnl-tfs").classList.toggle("hidden", mode !== "pnl");
-  $("pnl-series").classList.toggle("hidden", mode !== "pnl");
-  $("mkt-tfs").classList.toggle("hidden", mode !== "market");
   setChartLegendLabels(mode);
-  state.fitChart = true;
 }
 
 function setLegendFromPnl(point) {
   const src = point || state.pnl?.summary || {};
-  const net = src.net ?? src.totalNet;
+  const summary = state.pnl?.summary || {};
+  const net = src.net ?? src.totalNet ?? summary.totalNet;
   $("lg-net").textContent = net == null ? "—" : num(net, 4);
   $("lg-net").className = pnlClass(net);
   $("lg-funding").textContent = src.funding == null ? "—" : num(src.funding, 4);
   $("lg-fees").textContent = src.fees == null ? "—" : num(src.fees, 4);
-  $("lg-dd").textContent = (src.drawdown ?? src.maxDrawdown) == null ? "—" : num(src.drawdown ?? src.maxDrawdown, 4);
+  $("lg-dd").textContent = (src.drawdown ?? src.maxDrawdown ?? summary.maxDrawdown) == null ? "—" : num(src.drawdown ?? src.maxDrawdown ?? summary.maxDrawdown, 4);
+  $("pnl-net").textContent = net == null ? "—" : usdt(net, 4);
+  $("pnl-net").className = pnlClass(net);
+  $("pnl-dd").textContent = summary.maxDrawdown == null ? "—" : usdt(summary.maxDrawdown, 4);
+  $("pnl-dd").className = "down";
+  const wr = summary.winRate;
+  $("pnl-win").textContent = wr == null ? "—" : `${num(wr * 100, 1)}%`;
+  $("pnl-funding").textContent = summary.funding == null ? "—" : usdt(summary.funding, 4);
+  $("pnl-funding").className = pnlClass(summary.funding);
+  $("pnl-fees").textContent = summary.fees == null ? "—" : usdt(summary.fees, 4);
 }
 
 function setLegendFromMarket(payload, candle) {
   const c = candle || payload?.candles?.at(-1);
-  $("lg-net").textContent = c ? num(c.close, 4) : "—";
+  const last = c ? num(c.close, 4) : "—";
+  $("mkt-last").textContent = last;
+  $("mkt-last").className = `mono ${c && c.close >= c.open ? "up" : c ? "down" : ""}`;
+  $("mkt-chg").textContent = "USDT";
+  $("mkt-lg-last").textContent = last;
+  $("mkt-lg-last").className = c && c.close >= c.open ? "up" : c ? "down" : "";
+  $("mkt-lg-funding").textContent = payload?.fundingRate == null ? "—" : `${num(payload.fundingRate * 100, 4)}%`;
+  $("mkt-lg-spread").textContent = payload?.spreadBps == null ? "—" : `${num(payload.spreadBps, 2)} bp`;
+  $("mkt-lg-vol").textContent = c ? num(c.volume, 2) : "—";
+  $("lg-net").textContent = last;
   $("lg-net").className = c && c.close >= c.open ? "up" : c ? "down" : "";
   $("lg-funding").textContent = payload?.fundingRate == null ? "—" : `${num(payload.fundingRate * 100, 4)}%`;
   $("lg-fees").textContent = payload?.spreadBps == null ? "—" : `${num(payload.spreadBps, 2)} bp`;
@@ -597,23 +753,33 @@ function setLegendFromMarket(payload, candle) {
 }
 
 function ensureChart() {
-  if (state.chart || !window.ArbCharts) return;
-  state.chart = window.ArbCharts.create($("chart-root"));
-  if (!state.chart) return;
-  window.ArbCharts.onCrosshair(state.chart, (param, chartState) => {
-    if (!param?.time) {
-      if (state.chartMode === "pnl") setLegendFromPnl();
-      else setLegendFromMarket(state.candles);
-      return;
+  if (!window.ArbCharts) return;
+  if (!state.chart) {
+    state.chart = window.ArbCharts.create($("chart-root"));
+    if (state.chart) {
+      window.ArbCharts.onCrosshair(state.chart, (param) => {
+        if (!param?.time) {
+          setLegendFromMarket(state.candles);
+          return;
+        }
+        const candle = (state.candles?.candles || []).find((c) => c.time === param.time);
+        setLegendFromMarket(state.candles, candle);
+      });
     }
-    if (state.chartMode === "pnl") {
-      const point = chartState.lookup?.get(param.time) || [...(chartState.lookup?.values() || [])].find((p) => p.time === param.time);
-      setLegendFromPnl(point || state.pnl?.summary);
-    } else {
-      const candle = (state.candles?.candles || []).find((c) => c.time === param.time);
-      setLegendFromMarket(state.candles, candle);
+  }
+  if (!state.pnlChart) {
+    state.pnlChart = window.ArbCharts.create($("pnl-chart-root"));
+    if (state.pnlChart) {
+      window.ArbCharts.onCrosshair(state.pnlChart, (param, chartState) => {
+        if (!param?.time) {
+          setLegendFromPnl();
+          return;
+        }
+        const point = chartState.lookup?.get(param.time) || [...(chartState.lookup?.values() || [])].find((p) => p.time === param.time);
+        setLegendFromPnl(point || state.pnl?.summary);
+      });
     }
-  });
+  }
 }
 
 function renderDepthLadder(book) {
@@ -622,8 +788,8 @@ function renderDepthLadder(book) {
     root.innerHTML = `<div class="empty">盘口等待中</div>`;
     return;
   }
-  const asks = book.asks.slice(0, 12);
-  const bids = book.bids.slice(0, 12);
+  const asks = book.asks.slice(0, 8);
+  const bids = book.bids.slice(0, 8);
   const maxQty = Math.max(...asks.map((l) => +l[1] || 0), ...bids.map((l) => +l[1] || 0), 1e-12);
   const row = (lv, side) => {
     const pct = Math.max(4, Math.round(((+lv[1] || 0) / maxQty) * 100));
@@ -632,9 +798,9 @@ function renderDepthLadder(book) {
   const spread = (+asks[0][0] - +bids[0][0]);
   const mid = (+asks[0][0] + +bids[0][0]) / 2;
   const bps = mid ? (spread / mid) * 10000 : 0;
-  root.innerHTML = `${asks.slice().reverse().map((lv) => row(lv, "ask")).join("")}
+  root.innerHTML = `<div class="ladder-asks">${asks.slice().reverse().map((lv) => row(lv, "ask")).join("")}</div>
     <div class="ladder-mid"><span>${num(mid, 4)}</span><span>${num(bps, 2)} bp</span></div>
-    ${bids.map((lv) => row(lv, "bid")).join("")}`;
+    <div class="ladder-bids">${bids.map((lv) => row(lv, "bid")).join("")}</div>`;
   root.querySelectorAll(".ladder-row").forEach((el) => {
     const bar = el.querySelector(".bar");
     if (bar) bar.style.width = `${el.dataset.depth}%`;
@@ -656,12 +822,10 @@ function renderDepthStats() {
 async function refreshPnl() {
   try {
     state.pnl = await api(`/api/pnl?tf=${encodeURIComponent(state.pnlTf)}`);
-    if (state.chartMode === "pnl") {
-      ensureChart();
-      window.ArbCharts.setPnl(state.chart, { ...state.pnl, fit: state.fitChart, seriesMode: state.pnlSeries });
-      state.fitChart = false;
-      setLegendFromPnl();
-    }
+    ensureChart();
+    window.ArbCharts.setPnl(state.pnlChart, { ...state.pnl, fit: state.fitPnl, seriesMode: state.pnlSeries });
+    state.fitPnl = false;
+    setLegendFromPnl();
   } catch {}
 }
 
@@ -670,21 +834,24 @@ async function refreshCandles() {
   try {
     state.candles = await api(`/api/candles?symbol=${encodeURIComponent(state.symbol)}&tf=${encodeURIComponent(state.mktTf)}&limit=120`);
     renderDepthStats();
-    if (state.chartMode === "market") {
-      ensureChart();
-      window.ArbCharts.setMarket(state.chart, { ...state.candles, fit: state.fitChart }, state.entryPrice);
-      state.fitChart = false;
-      setLegendFromMarket(state.candles);
-    }
+    ensureChart();
+    window.ArbCharts.setMarket(state.chart, { ...state.candles, fit: state.fitChart }, state.entryPrice);
+    state.fitChart = false;
+    setLegendFromMarket(state.candles);
   } catch {}
+}
+
+function bookMatches(book, want) {
+  if (!book || !want) return false;
+  const pair = pairOf(book.symbol || `${book.base || ""}/${book.quote || ""}`);
+  return pair === want || pairOf(book.id) === want;
 }
 
 async function refreshDepth() {
   const books = state.snap?.books || [];
   const want = state.symbol;
-  const book = books.find((b) => b.kind === "spot" && pairOf(b.symbol) === want)
-    || books.find((b) => pairOf(b.symbol) === want)
-    || books[0];
+  const book = books.find((b) => b.kind === "spot" && bookMatches(b, want))
+    || books.find((b) => bookMatches(b, want));
   if (!book) {
     renderDepthLadder(null);
     return;
@@ -697,12 +864,13 @@ async function refreshDepth() {
   }
 }
 
-async function focusSymbol(symbol, { positionId = null, entryPrice = null, market = true } = {}) {
+async function focusSymbol(symbol, { positionId = null, entryPrice = null } = {}) {
   if (symbol) state.symbol = pairOf(symbol);
+  state.symbolLocked = true;
   state.selectedId = positionId;
   state.entryPrice = entryPrice;
   state.fitChart = true;
-  if (market) setChartMode("market");
+  setChartMode("market");
   renderSymbolSwitch();
   renderPositions();
   await Promise.all([refreshCandles(), refreshDepth()]);
@@ -726,10 +894,15 @@ async function refreshMeta() {
 
 async function refreshState() {
   state.snap = await api("/api/state");
+  if (!state.symbolLocked) {
+    const first = firstActiveSymbol();
+    if (first) state.symbol = first;
+  }
   renderHeader();
   renderPositions();
   renderRoutes();
   renderJobs();
+  renderV2Panels();
   if (state.view === "accounts") renderAccounts();
   if (state.view === "desk") {
     renderSymbolSwitch();
@@ -738,6 +911,8 @@ async function refreshState() {
 }
 
 async function boot() {
+  applyPlatformChrome();
+  setChartLegendLabels("market");
   await refreshMeta();
   applyCfgToForm(state.meta.cfg, state.meta.desktop?.settings);
   if (desktop?.loadCredentials) {
@@ -791,11 +966,9 @@ async function startWithForm({ silent = false } = {}) {
   if (!silent) toast("已应用");
 }
 
-document.querySelectorAll(".nav-item").forEach((btn) => btn.addEventListener("click", () => {
-  setView(btn.dataset.view);
-  if (btn.dataset.view === "accounts") renderAccounts();
-}));
+document.querySelectorAll(".nav-item").forEach((btn) => btn.addEventListener("click", () => setView(btn.dataset.view)));
 document.querySelectorAll(".subtab").forEach((btn) => btn.addEventListener("click", () => setTab(btn.dataset.tab)));
+document.querySelectorAll(".blotter-tab").forEach((btn) => btn.addEventListener("click", () => setBlotter(btn.dataset.blotter)));
 $("route-strategy").addEventListener("change", renderRoutes);
 $("route-search").addEventListener("input", renderRoutes);
 $("drawer-close").addEventListener("click", closeDrawer);
@@ -821,7 +994,7 @@ $("btn-run").addEventListener("click", async () => {
 $("btn-live").addEventListener("click", async () => {
   const keysReady = $("cfg-key").value.trim() && $("cfg-secret").value.trim() && $("cfg-pass").value.trim();
   if (!keysReady) {
-    setView("config");
+    setView("accounts");
     setTab("access");
     $("cfg-mode").value = "live";
     $("cfg-venue").value = "okx";
@@ -907,24 +1080,20 @@ document.body.addEventListener("click", async (ev) => {
   if (!row) return;
   if (row.dataset.kind === "position" || row.dataset.kind === "v2-position") {
     const p = (state.snap?.positions || []).find((x) => x.id === row.dataset.id);
-    await focusSymbol(row.dataset.symbol || positionSymbol(p), { positionId: row.dataset.id, entryPrice: p?.entryBuy, market: true });
+    const entry = row.dataset.entry ? +row.dataset.entry : (p?.entryBuy ?? null);
+    await focusSymbol(row.dataset.symbol || positionSymbol(p), { positionId: row.dataset.id, entryPrice: entry });
     return;
   }
   if (row.dataset.kind === "route") {
-    await focusSymbol(row.dataset.symbol, { market: true });
+    await focusSymbol(row.dataset.symbol);
     return;
   }
   if (row.dataset.kind === "job") await showJob(row.dataset.id);
 });
 
-document.querySelectorAll(".chart-tab").forEach((btn) => btn.addEventListener("click", async () => {
-  setChartMode(btn.dataset.chart);
-  if (state.chartMode === "pnl") await refreshPnl();
-  else await refreshCandles();
-}));
 document.querySelectorAll("[data-pnl-tf]").forEach((btn) => btn.addEventListener("click", async () => {
   state.pnlTf = btn.dataset.pnlTf;
-  state.fitChart = true;
+  state.fitPnl = true;
   document.querySelectorAll("[data-pnl-tf]").forEach((el) => el.classList.toggle("active", el === btn));
   await refreshPnl();
 }));
@@ -941,7 +1110,7 @@ document.querySelectorAll("[data-mkt-tf]").forEach((btn) => btn.addEventListener
 }));
 $("symbol-switch").addEventListener("change", async () => {
   state.fitChart = true;
-  await focusSymbol($("symbol-switch").value, { market: state.chartMode === "market" });
+  await focusSymbol($("symbol-switch").value);
 });
 
 boot().catch((e) => toast(e.message));
