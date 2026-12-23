@@ -20,13 +20,13 @@ export function engineDirLooksActive(dir){
 }
 
 export function resolveActiveEngineDir({envEngineDir,dataDir,resourceRoot}={}){
-  const bundled=bundledEngineDir(resourceRoot);
+  const bundled=resolve(bundledEngineDir(resourceRoot));
   const override=String(envEngineDir||'').trim();
   if(override){
     const resolved=resolve(override);
     if(dirExists(resolved))return resolved;
   }
-  const local=dataEngineDir(dataDir);
+  const local=resolve(dataEngineDir(dataDir));
   if(dirExists(local)&&engineDirLooksActive(local))return local;
   return bundled;
 }
@@ -60,14 +60,14 @@ export function nodePathWithBundled(existing,bundledNodeModules){
 
 export function ensureBundledNodeModules(activeEngineDir,bundledDir){
   if(resolve(activeEngineDir)===resolve(bundledDir))return false;
-  const target=join(activeEngineDir,'node_modules');
-  const source=join(bundledDir,'node_modules');
+  const target=resolve(activeEngineDir,'node_modules');
+  const source=resolve(bundledDir,'node_modules');
   if(!dirExists(source))return false;
   try{
     const stat=lstatSync(target);
     if(stat)return false;
   }catch{}
-  symlinkSync(source,target,'dir');
+  symlinkSync(source,target,process.platform==='win32'?'junction':'dir');
   return true;
 }
 

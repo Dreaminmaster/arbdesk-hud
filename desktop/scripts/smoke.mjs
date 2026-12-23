@@ -1,7 +1,8 @@
 import {spawn} from 'node:child_process';
 import {cpSync,existsSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:net';
-import {dirname,join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {delimiter,dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {
@@ -16,7 +17,7 @@ const __dirname=dirname(fileURLToPath(import.meta.url));
 const desktop=join(__dirname,'..');
 const engineDir=join(desktop,'engine');
 const uiDir=join(desktop,'ui');
-const dataDir=join('/tmp',`arbdesk-desktop-smoke-${Date.now()}`);
+const dataDir=resolve(join(tmpdir(),`arbdesk-desktop-smoke-${Date.now()}`));
 mkdirSync(dataDir,{recursive:true});
 
 function assert(cond,message){
@@ -40,11 +41,55 @@ async function freePort(){
   });
 }
 
+function killChild(child,force=false){
+  if(!child||child.exitCode!=null)return;
+  try{
+    // Windows ignores POSIX signal names; kill() terminates the process.
+    if(process.platform==='win32')child.kill();
+    else child.kill(force?'SIGKILL':'SIGTERM');
+  }catch{}
+}
+
+async function waitForExit(child,timeoutMs){
+  if(!child||child.exitCode!=null)return true;
+  return await new Promise((resolveExit)=>{
+    const timer=setTimeout(()=>{
+      child.off('exit',onExit);
+      resolveExit(child.exitCode!=null);
+    },timeoutMs);
+    function onExit(){
+      clearTimeout(timer);
+      resolveExit(true);
+    }
+    child.once('exit',onExit);
+  });
+}
+
 async function stopChild(child){
   if(!child||child.exitCode!=null)return;
-  child.kill('SIGTERM');
-  for(let i=0;i<20&&child.exitCode==null;i++)await wait(50);
-  if(child.exitCode==null)child.kill('SIGKILL');
+  killChild(child,false);
+  if(await waitForExit(child,1000))return;
+  killChild(child,true);
+  await waitForExit(child,1000);
+}
+
+async function cleanupDataDir(dir){
+  const sqliteFiles=['arbdesk.sqlite','arbdesk.sqlite-wal','arbdesk.sqlite-shm'];
+  for(let i=0;i<12;i++){
+    for(const name of sqliteFiles){
+      try{rmSync(join(dir,name),{force:true})}catch{}
+    }
+    try{
+      rmSync(dir,{recursive:true,force:true});
+      return;
+    }catch{
+      await wait(100);
+    }
+  }
+}
+
+function samePath(a,b){
+  return resolve(String(a||''))===resolve(String(b||''));
 }
 
 function testEngineDirResolution(){
@@ -58,43 +103,43 @@ function testEngineDirResolution(){
   writeFileSync(join(bundled,'server.mjs'),'export {}\n');
 
   assert(
-    resolveActiveEngineDir({envEngineDir:'',dataDir:localData,resourceRoot:root})===bundled,
+    samePath(resolveActiveEngineDir({envEngineDir:'',dataDir:localData,resourceRoot:root}),bundled),
     'expected bundled engine fallback',
   );
 
   mkdirSync(localEngine,{recursive:true});
   assert(
-    resolveActiveEngineDir({dataDir:localData,resourceRoot:root})===bundled,
+    samePath(resolveActiveEngineDir({dataDir:localData,resourceRoot:root}),bundled),
     'empty data engine dir should not override bundled engine',
   );
 
   writeFileSync(join(localEngine,'server.mjs'),'export {}\n');
   assert(
-    resolveActiveEngineDir({dataDir:localData,resourceRoot:root})===localEngine,
+    samePath(resolveActiveEngineDir({dataDir:localData,resourceRoot:root}),localEngine),
     'data engine dir with server.mjs should override bundled engine',
   );
 
   rmSync(join(localEngine,'server.mjs'));
   writeFileSync(join(localEngine,'runtime.json'),'{}\n');
   assert(
-    resolveActiveEngineDir({dataDir:localData,resourceRoot:root})===localEngine,
+    samePath(resolveActiveEngineDir({dataDir:localData,resourceRoot:root}),localEngine),
     'data engine dir with runtime.json should override bundled engine',
   );
 
   mkdirSync(envEngine,{recursive:true});
   writeFileSync(join(envEngine,'server.mjs'),'export {}\n');
   assert(
-    resolveActiveEngineDir({envEngineDir:envEngine,dataDir:localData,resourceRoot:root})===envEngine,
+    samePath(resolveActiveEngineDir({envEngineDir:envEngine,dataDir:localData,resourceRoot:root}),envEngine),
     'ARBDESK_ENGINE_DIR should win over data engine dir',
   );
   assert(
-    resolveActiveEngineDir({envEngineDir:join(root,'missing-engine'),dataDir:localData,resourceRoot:root})===localEngine,
+    samePath(resolveActiveEngineDir({envEngineDir:join(root,'missing-engine'),dataDir:localData,resourceRoot:root}),localEngine),
     'missing ARBDESK_ENGINE_DIR should fall through',
   );
 
   const info=engineInfo({activeEngineDir:envEngine,bundledEngineDir:bundled,dataDir:localData});
   assert(info.overrideActive===true,'overrideActive should be true for env engine');
-  assert(info.activeEngineDir===envEngine&&info.bundledEngineDir===bundled&&info.dataDir===localData,'engine info fields mismatch');
+  assert(samePath(info.activeEngineDir,envEngine)&&samePath(info.bundledEngineDir,bundled)&&samePath(info.dataDir,localData),'engine info fields mismatch');
 }
 
 function testTelemetryInterval(){
@@ -128,9 +173,9 @@ async function testExternalEngineLaunch(){
   mkdirSync(launch.env.ARBDESK_DATA_DIR,{recursive:true});
   assert(launch.defaultNode===true,'override without runtime.json should use node server.mjs');
   assert(launch.env.ELECTRON_RUN_AS_NODE==='1','expected ELECTRON_RUN_AS_NODE');
-  assert(launch.env.ARBDESK_ACTIVE_ENGINE_DIR===overrideDir,'active engine env missing');
-  assert(launch.env.ARBDESK_BUNDLED_ENGINE_DIR===engineDir,'bundled engine env missing');
-  assert(String(launch.env.NODE_PATH).split(':').includes(join(engineDir,'node_modules')),'NODE_PATH should include bundled node_modules');
+  assert(samePath(launch.env.ARBDESK_ACTIVE_ENGINE_DIR,overrideDir),'active engine env missing');
+  assert(samePath(launch.env.ARBDESK_BUNDLED_ENGINE_DIR,engineDir),'bundled engine env missing');
+  assert(String(launch.env.NODE_PATH).split(delimiter).some((part)=>samePath(part,join(engineDir,'node_modules'))),'NODE_PATH should include bundled node_modules');
 
   const child=spawn(launch.command,launch.args,{
     cwd:launch.cwd,
@@ -197,7 +242,7 @@ async function testRuntimeManifestLaunch(){
   assert(launch.defaultNode===false,'runtime.json command should skip default node spawn');
   assert(launch.command===process.execPath,'runtime command mismatch');
   assert(launch.env.ARBDESK_RUNTIME_FLAG==='1','runtime env was not merged');
-  assert(launch.env.ARBDESK_ACTIVE_ENGINE_DIR===runtimeDir,'runtime active engine env missing');
+  assert(samePath(launch.env.ARBDESK_ACTIVE_ENGINE_DIR,runtimeDir),'runtime active engine env missing');
   assert(launch.url===url,'runtime url missing');
 
   const child=spawn(launch.command,launch.args,{
@@ -214,8 +259,8 @@ async function testRuntimeManifestLaunch(){
     const body=await fetch(origin+'/').then((r)=>r.text());
     assert(body==='runtime-ok','runtime engine did not serve');
     const envSnap=JSON.parse(read(join(runtimeData,'engine-env.json')));
-    assert(envSnap.active===runtimeDir,'runtime process missing ARBDESK_ACTIVE_ENGINE_DIR');
-    assert(envSnap.bundled===engineDir,'runtime process missing ARBDESK_BUNDLED_ENGINE_DIR');
+    assert(samePath(envSnap.active,runtimeDir),'runtime process missing ARBDESK_ACTIVE_ENGINE_DIR');
+    assert(samePath(envSnap.bundled,engineDir),'runtime process missing ARBDESK_BUNDLED_ENGINE_DIR');
     assert(envSnap.custom==='1','runtime process missing custom env');
   }catch(error){
     error.message+='\n'+output;
@@ -273,8 +318,8 @@ try{
   const meta=await fetch(origin+'/api/meta',{headers}).then((r)=>r.json());
   assert(meta.cfg?.mode==='paper'||meta.cfg?.mode==='demo','expected paper or demo boot');
   assert(meta.cfg?.venues?.includes('okx')||meta.cfg?.mode==='demo','expected OKX venue on first run');
-  assert(meta.desktop?.dataDir===dataDir,'data dir mismatch');
-  assert(meta.desktop?.sqlitePath===join(dataDir,'arbdesk.sqlite'),'sqlite path mismatch');
+  assert(samePath(meta.desktop?.dataDir,dataDir),'data dir mismatch');
+  assert(samePath(meta.desktop?.sqlitePath,join(dataDir,'arbdesk.sqlite')),'sqlite path mismatch');
   assert(existsSync(join(dataDir,'arbdesk.sqlite')),'sqlite file missing');
 
   let snap=null;
@@ -319,7 +364,7 @@ try{
   }
 
   const desktopInfo=await fetch(origin+'/api/desktop',{headers}).then((r)=>r.json());
-  assert(desktopInfo.dataDir===dataDir,'desktop endpoint data dir mismatch');
+  assert(samePath(desktopInfo.dataDir,dataDir),'desktop endpoint data dir mismatch');
 
   const settings=await fetch(origin+'/api/desktop/settings',{
     method:'POST',headers:postHeaders,
@@ -331,6 +376,9 @@ try{
   assert(css.ok,'styles missing');
   const js=await fetch(origin+'/app.js');
   assert(js.ok,'app.js missing');
+  const appJs=await js.text();
+  assert(appJs.includes('现价')&&appJs.includes('成交量')&&appJs.includes('setChartLegendLabels'),'chart legend labels missing');
+  assert(html.includes('id="lg-net-k"')&&html.includes('净盈亏'),'chart legend markup missing');
   const charts=await fetch(origin+'/charts.js');
   assert(charts.ok,'charts.js missing');
   const vendor=await fetch(origin+'/vendor/lightweight-charts.standalone.production.js');
@@ -376,7 +424,6 @@ try{
   console.error(output);
   process.exitCode=1;
 }finally{
-  child.kill('SIGTERM');
-  await wait(300);
-  try{rmSync(dataDir,{recursive:true,force:true})}catch{}
+  await stopChild(child);
+  await cleanupDataDir(dataDir);
 }

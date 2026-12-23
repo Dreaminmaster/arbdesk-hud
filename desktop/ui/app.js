@@ -527,11 +527,22 @@ function renderSymbolSwitch() {
   $("depth-symbol").textContent = state.symbol || "—";
 }
 
+function setChartLegendLabels(mode) {
+  const labels = mode === "market"
+    ? ["现价", "资金费", "基差", "成交量"]
+    : ["净盈亏", "资金费", "手续费", "回撤"];
+  $("lg-net-k").textContent = labels[0];
+  $("lg-funding-k").textContent = labels[1];
+  $("lg-fees-k").textContent = labels[2];
+  $("lg-dd-k").textContent = labels[3];
+}
+
 function setChartMode(mode) {
   state.chartMode = mode;
   document.querySelectorAll(".chart-tab").forEach((btn) => btn.classList.toggle("active", btn.dataset.chart === mode));
   $("pnl-tfs").classList.toggle("hidden", mode !== "pnl");
   $("mkt-tfs").classList.toggle("hidden", mode !== "market");
+  setChartLegendLabels(mode);
 }
 
 function setLegendFromPnl(point) {
