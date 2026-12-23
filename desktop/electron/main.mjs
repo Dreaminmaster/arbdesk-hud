@@ -1,7 +1,7 @@
 import {app,BrowserWindow,ipcMain,safeStorage,shell,dialog,powerMonitor} from 'electron';
 import {spawn} from 'node:child_process';
-import {existsSync,mkdirSync,readFileSync,writeFileSync,unlinkSync} from 'node:fs';
-import {dirname,join} from 'node:path';
+import {existsSync,mkdirSync,readFileSync,writeFileSync,unlinkSync,statSync,renameSync} from 'node:fs';
+import {basename,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {homedir} from 'node:os';
 import {
@@ -184,10 +184,65 @@ function readSavedCredentials(){
   }
 }
 
+const STRATEGY_FILE_MAX_BYTES=2*1024*1024;
+
+function strategiesDir(){
+  return join(dataDir(),'strategies');
+}
+
+function sanitizeSuggestedName(name){
+  const raw=String(name??'').replace(/\\/g,'/');
+  let base=basename(raw).replace(/[\\/]/g,'').trim();
+  if(!base||base==='.'||base==='..')return 'strategy-cartridge.json';
+  return base;
+}
+
 ipcMain.handle('arbdesk:open-data-dir',async()=>{
   mkdirSync(dataDir(),{recursive:true});
   await shell.openPath(dataDir());
   return {ok:true,dataDir:dataDir()};
+});
+ipcMain.handle('arbdesk:open-strategies-dir',async()=>{
+  try{
+    const dir=strategiesDir();
+    mkdirSync(dir,{recursive:true});
+    const error=await shell.openPath(dir);
+    if(error)return {ok:false,error};
+    return {ok:true,path:dir};
+  }catch(e){
+    return {ok:false,error:String(e.message||e)};
+  }
+});
+ipcMain.handle('arbdesk:pick-strategy-file',async()=>{
+  const result=await dialog.showOpenDialog(mainWindow||undefined,{
+    properties:['openFile'],
+    filters:[{name:'Strategy Cartridge',extensions:['json','mjs']}],
+  });
+  if(result.canceled||!result.filePaths?.length)return {canceled:true};
+  const filePath=result.filePaths[0];
+  const size=statSync(filePath).size;
+  if(size>STRATEGY_FILE_MAX_BYTES)throw new Error('策略文件超过 2MB');
+  const content=readFileSync(filePath,'utf8');
+  return {canceled:false,fileName:basename(filePath),content};
+});
+ipcMain.handle('arbdesk:export-strategy-file',async(_e,payload={})=>{
+  const safeName=sanitizeSuggestedName(payload?.suggestedName);
+  const result=await dialog.showSaveDialog(mainWindow||undefined,{
+    defaultPath:safeName,
+    filters:[{name:'Strategy Cartridge JSON',extensions:['json']}],
+  });
+  if(result.canceled||!result.filePath)return {canceled:true};
+  const filePath=result.filePath;
+  const tmp=filePath+'.tmp';
+  const content=typeof payload?.content==='string'?payload.content:JSON.stringify(payload?.content??{},null,2);
+  writeFileSync(tmp,content,'utf8');
+  try{
+    renameSync(tmp,filePath);
+  }catch{
+    try{unlinkSync(filePath)}catch{}
+    renameSync(tmp,filePath);
+  }
+  return {canceled:false,filePath};
 });
 ipcMain.handle('arbdesk:engine-info',async()=>{
   const bundled=resolvedBundledEngineDir||bundledEngineDir();

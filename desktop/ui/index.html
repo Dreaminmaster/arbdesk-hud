@@ -18,7 +18,7 @@
         </div>
         <nav class="nav-tabs">
           <button class="nav-item active" data-view="desk" type="button">交易工作台</button>
-          <button class="nav-item" data-view="strategy" type="button">策略引擎</button>
+          <button class="nav-item" data-view="strategy" type="button">策略磁带</button>
           <button class="nav-item" data-view="accounts" type="button">账户与配置</button>
         </nav>
         <div class="status-cluster">
@@ -145,8 +145,8 @@
 
               <div class="panel v2-card">
                 <div class="panel-head">
-                  <h2>v2 策略引擎</h2>
-                  <span id="v2-mode-badge" class="badge paper">PAPER</span>
+                  <h2>活跃磁带与实时信号</h2>
+                  <button id="btn-manage-deck" class="btn ghost" type="button">管理磁带 →</button>
                 </div>
                 <div id="v2-desk-panel" class="v2-panel"></div>
               </div>
@@ -220,12 +220,46 @@
           </section>
 
           <section id="view-strategy" class="view">
-            <div class="panel">
-              <div class="panel-head">
-                <h2>v2 策略引擎</h2>
-                <span id="v2-mode-badge-full" class="badge paper">PAPER</span>
+            <div class="deck-toolbar">
+              <div class="deck-kpis">
+                <div class="deck-kpi">
+                  <span>已加载磁带</span>
+                  <b class="mono" id="deck-kpi-count">0</b>
+                </div>
+                <div class="deck-kpi">
+                  <span>运行中</span>
+                  <b class="mono" id="deck-kpi-running">0 · 实盘 0 / 模拟 0</b>
+                </div>
+                <div class="deck-kpi">
+                  <span>总分仓配额</span>
+                  <b class="mono" id="deck-kpi-alloc">— USDT</b>
+                </div>
+                <div class="deck-kpi">
+                  <span>合并净盈亏</span>
+                  <b class="mono" id="deck-kpi-pnl">— USDT</b>
+                </div>
               </div>
-              <div id="v2-full-panel" class="v2-panel v2-full"></div>
+              <div class="deck-actions">
+                <button id="btn-import-cartridge" class="btn primary" type="button">导入磁带</button>
+                <button id="btn-open-strategies" class="btn" type="button">打开本地目录</button>
+                <input id="strategy-file-input" type="file" accept=".json,.mjs" hidden />
+              </div>
+            </div>
+            <div class="deck-layout">
+              <div class="panel deck-list-panel">
+                <div class="panel-head">
+                  <h2>磁带库</h2>
+                  <span class="muted" id="deck-dir-line">strategies</span>
+                </div>
+                <div id="deck-list" class="deck-list"></div>
+              </div>
+              <div class="panel deck-inspector-panel">
+                <div class="panel-head">
+                  <h2 id="inspector-title">磁带检查器</h2>
+                  <button id="btn-save-cartridge" class="btn primary" type="button">保存并热生效</button>
+                </div>
+                <div id="deck-inspector" class="deck-inspector"></div>
+              </div>
             </div>
           </section>
 
