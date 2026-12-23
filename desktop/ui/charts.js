@@ -97,10 +97,16 @@
       value: +p.funding || 0,
       color: (+p.funding || 0) >= 0 ? "rgba(14,203,129,0.7)" : "rgba(246,70,93,0.7)",
     }));
-    state.series.area.setData(series);
-    state.series.candles.setData(candles);
+    const seriesMode = payload?.seriesMode || state.pnlSeries || "area";
+    state.pnlSeries = seriesMode;
+    const showArea = seriesMode === "area" || seriesMode === "both";
+    const showCandles = seriesMode === "candles" || seriesMode === "both";
+    state.series.area.applyOptions({ visible: showArea });
+    state.series.candles.applyOptions({ visible: showCandles });
+    state.series.area.setData(showArea ? series : []);
+    state.series.candles.setData(showCandles ? candles : []);
     state.series.fund.setData(fund);
-    state.chart.timeScale().fitContent();
+    if (payload?.fit) state.chart.timeScale().fitContent();
     state.lookup = new Map((payload?.series || []).map((p) => [p.time, p]));
     state.summary = payload?.summary || null;
   }
@@ -132,7 +138,7 @@
         title: "入场",
       });
     }
-    state.chart.timeScale().fitContent();
+    if (payload?.fit) state.chart.timeScale().fitContent();
     state.market = payload || null;
   }
 
