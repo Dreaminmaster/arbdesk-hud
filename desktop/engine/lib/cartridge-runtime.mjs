@@ -20,15 +20,31 @@ function nowMs() {
 }
 
 function emptyBook(allocationUsd) {
+  const start = Number(allocationUsd) || 0;
   return {
-    cash: Number(allocationUsd) || 0,
-    startEquity: Number(allocationUsd) || 0,
-    peakEquity: Number(allocationUsd) || 0,
-    equityUsd: Number(allocationUsd) || 0,
+    cash: start,
+    startEquity: start,
+    peakEquity: start,
+    equityUsd: start,
     netPnlUsd: 0,
+    realizedPnlUsd: 0,
+    unrealUsd: 0,
+    drawdownPct: 0,
     positions: {},
     fills: [],
   };
+}
+
+function applyRealizedPnl(book, prev, nextQty, px, mult) {
+  const prevQty = Number(prev?.qty || 0);
+  if (!prevQty) return;
+  const flipped = nextQty !== 0 && Math.sign(prevQty) !== Math.sign(nextQty);
+  const reduced = nextQty === 0 || flipped || Math.abs(nextQty) + 1e-12 < Math.abs(prevQty);
+  if (!reduced) return;
+  const closed = nextQty === 0 || flipped ? Math.abs(prevQty) : Math.abs(prevQty) - Math.abs(nextQty);
+  const dir = prevQty > 0 ? 1 : -1;
+  const pnl = closed * Number(mult || 1) * (Number(px) - Number(prev.avg || px)) * dir;
+  book.realizedPnlUsd = (Number(book.realizedPnlUsd) || 0) + pnl;
 }
 
 function markPrice(quote, dir) {
@@ -56,8 +72,10 @@ export function applyRiskCaps({
   const maxLev = Number(cartridge.risk?.maxLeverage ?? 1);
   const maxDd = Number(cartridge.risk?.maxDrawdownPct ?? 100);
   const equity = Number(book?.equityUsd ?? allocation);
-  const peak = Math.max(Number(book?.peakEquity ?? allocation), equity, allocation);
-  const drawdownPct = peak > 0 ? ((peak - equity) / peak) * 100 : 0;
+  const peak = Math.max(Number(book?.peakEquity ?? equity), equity);
+  const drawdownPct = Number.isFinite(Number(book?.drawdownPct))
+    ? Math.max(0, Number(book.drawdownPct))
+    : (peak > 0 ? ((peak - equity) / peak) * 100 : 0);
   const multiplier = Number.isFinite(Number(riskMultiplier)) ? Math.max(0, Number(riskMultiplier)) : 1;
   const flatten = drawdownPct + 1e-12 >= maxDd || multiplier <= 0;
   const budget = allocation * maxLev * (flatten ? 0 : multiplier);
@@ -218,7 +236,7 @@ function builtinSignals(cartridge, ctx) {
   if (cartridge.kind === 'funding-arb') {
     const positions = ctx.v1Positions || [];
     return {
-      signals: positions.map((p) => ({id: p.id, route: p.route, qty: p.qty, type: p.type})),
+      signals: positions.map((p) => ({route: p.route, qty: p.qty, type: p.type})),
       targets: [],
     };
   }
@@ -339,12 +357,27 @@ export class CartridgeRuntime {
     const nextAlloc = Number(allocationUsd);
     if (!Number.isFinite(nextAlloc) || nextAlloc < 0) return book;
     if (Object.keys(book.positions || {}).length > 0) return book;
-    if (Math.abs(Number(book.startEquity) - nextAlloc) < 1e-9 && Math.abs(Number(book.cash) - nextAlloc) < 1e-9) return book;
-    const next = emptyBook(nextAlloc);
-    next.fills = book.fills || [];
-    this.books.set(cart.id, next);
+    const realized = Number(book.realizedPnlUsd) || 0;
+    const nextCash = nextAlloc + realized;
+    if (
+      Math.abs(Number(book.startEquity) - nextAlloc) < 1e-9
+      && Math.abs(Number(book.cash) - nextCash) < 1e-9
+    ) return book;
+    // Rebase capital only. Trade PnL stays on the book so sharing/resizing never
+    // looks like a realized loss or a -100% return.
+    book.startEquity = nextAlloc;
+    book.cash = nextCash;
+    book.equityUsd = nextCash;
+    book.netPnlUsd = realized;
+    book.unrealUsd = 0;
+    book.peakEquity = Math.max(nextAlloc, nextCash);
+    book.drawdownPct = book.peakEquity > 0 ? ((book.peakEquity - book.equityUsd) / book.peakEquity) * 100 : 0;
+    if (Math.abs(realized) < 1e-12) {
+      book.peakEquity = nextAlloc;
+      book.drawdownPct = 0;
+    }
     this.persistBook(cart.id);
-    return next;
+    return book;
   }
 
   bookPath(id) {
@@ -369,7 +402,12 @@ export class CartridgeRuntime {
   ensureBook(cart) {
     if (!this.books.has(cart.id)) this.books.set(cart.id, emptyBook(cart.allocationUsd));
     const book = this.books.get(cart.id);
-    if (!book.startEquity) book.startEquity = Number(cart.allocationUsd) || 0;
+    if (book.startEquity == null || !Number.isFinite(Number(book.startEquity))) {
+      book.startEquity = Number(cart.allocationUsd) || 0;
+    }
+    if (book.realizedPnlUsd == null || !Number.isFinite(Number(book.realizedPnlUsd))) {
+      book.realizedPnlUsd = 0;
+    }
     return book;
   }
 
@@ -392,11 +430,23 @@ export class CartridgeRuntime {
       unreal += pos.unrealUsd;
       gross += positionNotional(pos, quotes[symbol], spec);
     }
-    book.equityUsd = (Number(book.cash) || 0) + unreal;
-    book.netPnlUsd = book.equityUsd - (Number(book.startEquity) || Number(cart.allocationUsd) || 0);
-    book.peakEquity = Math.max(Number(book.peakEquity) || book.equityUsd, book.equityUsd);
+    const realized = Number(book.realizedPnlUsd) || 0;
+    const start = Number(book.startEquity);
+    const startEquity = Number.isFinite(start) ? start : (Number(cart.allocationUsd) || 0);
+    book.unrealUsd = unreal;
+    book.netPnlUsd = realized + unreal;
+    book.equityUsd = startEquity + book.netPnlUsd;
+    book.cash = startEquity + realized;
+    const fills = book.fills || [];
+    const flatIdle = fills.length === 0 && Object.keys(book.positions || {}).length === 0 && Math.abs(book.netPnlUsd) < 1e-12;
+    if (flatIdle) {
+      book.peakEquity = startEquity;
+      book.drawdownPct = 0;
+    } else {
+      book.peakEquity = Math.max(Number(book.peakEquity) || book.equityUsd, book.equityUsd, startEquity);
+      book.drawdownPct = book.peakEquity > 0 ? ((book.peakEquity - book.equityUsd) / book.peakEquity) * 100 : 0;
+    }
     book.grossUsd = gross;
-    book.drawdownPct = book.peakEquity > 0 ? ((book.peakEquity - book.equityUsd) / book.peakEquity) * 100 : 0;
     return book;
   }
 
@@ -419,6 +469,7 @@ export class CartridgeRuntime {
       const added = Math.abs(delta);
       avg = ((Math.abs(prev.qty) * (prev.avg || px)) + added * px) / Math.max(1e-12, Math.abs(nextQty) || added);
     }
+    applyRealizedPnl(book, prev, nextQty, px, mult);
     if (Math.abs(nextQty) < 1e-12) delete book.positions[symbol];
     else book.positions[symbol] = {qty: nextQty, avg, dir: nextQty > 0 ? 1 : -1};
     const fill = {
@@ -491,6 +542,9 @@ export class CartridgeRuntime {
       });
       submitted.algoId = attached.algoId;
     }
+    const prevPos = book.positions[symbol] || {qty: prev, avg: px};
+    const specMult = Number(spec?.ctVal ?? 1) * Number(spec?.ctMult ?? 1);
+    applyRealizedPnl(book, prevPos, want, px, specMult);
     if (Math.abs(want) < 1e-12) delete book.positions[symbol];
     else book.positions[symbol] = {qty: want, avg: px, dir: want > 0 ? 1 : -1, algoId: submitted.algoId || null};
     const fill = {
@@ -586,8 +640,9 @@ export class CartridgeRuntime {
       return this.runtime.get(cart.id);
     }
 
+    const own = Number(allocation?.ownAllocationUsd ?? allocation?.normalizedAllocationUsd ?? cart.allocationUsd);
     const effective = Number(allocation?.effectiveAllocationUsd ?? cart.allocationUsd) || 0;
-    this.rebaseFlatBook(cart, effective);
+    this.rebaseFlatBook(cart, Number.isFinite(own) ? own : effective);
     const liveBook = this.markBook(cart, ctx.quotes || {}, ctx.specs || {});
     const capped = applyRiskCaps({
       cartridge: cart,
@@ -653,8 +708,9 @@ export class CartridgeRuntime {
   }
 
   runtimeView(cart, book, extra = {}) {
-    const start = Number(book.startEquity) || Number(cart.allocationUsd) || 0;
-    const equity = Number(book.equityUsd) || start;
+    const startRaw = Number(book.startEquity);
+    const start = Number.isFinite(startRaw) ? startRaw : (Number(cart.allocationUsd) || 0);
+    const equity = Number.isFinite(Number(book.equityUsd)) ? Number(book.equityUsd) : start;
     const net = Number(book.netPnlUsd) || 0;
     const protection = this.protection.snapshot();
     const allocation = extra.allocation || this.allocationFor(cart.id) || {};
@@ -666,6 +722,10 @@ export class CartridgeRuntime {
       returnPct: start ? (net / start) * 100 : 0,
       drawdownPct: Number(book.drawdownPct) || 0,
       openPositionsCount: Object.values(book.positions || {}).filter((p) => p && Math.abs(p.qty) > 0).length,
+      positions: Object.entries(book.positions || {})
+        .filter(([, pos]) => pos && Math.abs(Number(pos.qty) || 0) > 0)
+        .map(([symbol, pos]) => ({symbol, ...pos, strategyId: cart.id})),
+      grossUsd: Number(book.grossUsd) || 0,
       fills: (book.fills || []).slice(-50),
       lastEvalAt: extra.lastEvalAt || null,
       lastError: extra.lastError || null,
@@ -707,10 +767,7 @@ export class CartridgeRuntime {
       ? Number(this.runtime.get(cartridge.id)?.effectiveAllocationUsd ?? cartridge.allocationUsd)
       : Number(cartridge.allocationUsd);
     if (Number(configured) !== Number(book.startEquity) && Object.keys(book.positions || {}).length === 0) {
-      const next = emptyBook(configured);
-      next.fills = book.fills || [];
-      this.books.set(cartridge.id, next);
-      this.persistBook(cartridge.id);
+      this.rebaseFlatBook(cartridge, configured);
     }
     this.lastAllocator = null;
     const current = this.runtime.get(cartridge.id);

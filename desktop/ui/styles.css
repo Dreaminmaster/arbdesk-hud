@@ -114,6 +114,11 @@ html.is-mac .topbar { padding-left: 84px; }
 }
 .panel-head h2 { margin: 0; font-size: 11px; letter-spacing: 0.1em; font-weight: 650; color: var(--muted); text-transform: uppercase; }
 .filters { display: flex; gap: 6px; align-items: center; }
+#btn-csv {
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 4px 10px;
+}
 .table-wrap { overflow: auto; max-height: none; flex: 1; min-height: 0; }
 .table-wrap.tall { max-height: none; }
 .positions-wrap { max-height: none; }

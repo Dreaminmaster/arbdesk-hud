@@ -106,8 +106,8 @@ test('percent allocation auto-scales with equity, reserve buffer, and over-100% 
 });
 
 test('idle capital sharing lets an active cartridge borrow unused budget under its own leverage cap', () => {
-  const idle = cart('idle-one', {allocationUsd: 100, risk: {maxLeverage: 1, stopLossPct: 2, maxDrawdownPct: 10, nativeStopLoss: true}});
-  const active = cart('active-one', {allocationUsd: 50, risk: {maxLeverage: 2, stopLossPct: 2, maxDrawdownPct: 10, nativeStopLoss: true}});
+  const idle = cart('idle-one', {allocationMode: 'percent', allocationPct: 50, allocationUsd: 0, risk: {maxLeverage: 1, stopLossPct: 2, maxDrawdownPct: 10, nativeStopLoss: true}});
+  const active = cart('active-one', {allocationMode: 'percent', allocationPct: 25, allocationUsd: 0, risk: {maxLeverage: 2, stopLossPct: 2, maxDrawdownPct: 10, nativeStopLoss: true}});
   const result = allocatePortfolio({
     cartridges: [idle, active],
     targetsById: {
@@ -262,6 +262,131 @@ test('runtime percent mode tracks live equity and records skippedMinNotional', a
     assert.ok(Array.isArray(view.skippedMinNotional));
     // 0.7 contracts * 100 = 70 USD vs min 100; 70% of min and cap 250 → round up to 1.
     assert.equal(runtime.books.get('pct').positions['BTC-USDT-SWAP']?.qty, 1);
+  } finally {
+    await runtime.stop();
+    rmSync(dataDir, {recursive: true, force: true});
+  }
+});
+
+test('idleCapitalSharing never lends percent budget into fixed v1 and keeps idle percent sleeves at base size', () => {
+  const v1 = cart('v1-funding-arb', {
+    kind: 'funding-arb',
+    allocationMode: 'fixed',
+    allocationUsd: 38,
+    risk: {maxLeverage: 1, stopLossPct: 2, maxDrawdownPct: 10, nativeStopLoss: true},
+  });
+  const stat = cart('v2-stat-arb-6pair', {
+    kind: 'stat-arb',
+    allocationMode: 'percent',
+    allocationPct: 50,
+    allocationUsd: 0,
+  });
+  const trend = cart('v2-trend-1d', {
+    kind: 'trend-1d',
+    allocationMode: 'percent',
+    allocationPct: 50,
+    allocationUsd: 0,
+  });
+  const settings = {...DEFAULT_ALLOCATOR_SETTINGS, reserveBufferPct: 5, idleCapitalSharing: true, drawdownThrottle: true};
+  const equity = 113.79 + 37.27;
+  const idleBoth = allocatePortfolio({
+    cartridges: [v1, stat, trend],
+    targetsById: {
+      'v1-funding-arb': [],
+      'v2-stat-arb-6pair': [],
+      'v2-trend-1d': [],
+    },
+    signalsById: {
+      'v1-funding-arb': [{route: 'PROS/USDT', qty: 32, type: 'funding'}, {route: 'VVV/USDT', qty: 0.6, type: 'funding'}],
+      'v2-stat-arb-6pair': [{pair: 'ETH/BTC', z: 0.4, dir: 0}],
+      'v2-trend-1d': [{symbol: 'BTC-USDT-SWAP', dir: 0, breakout: 'inside'}],
+    },
+    openPositionsById: {'v1-funding-arb': 2, 'v2-stat-arb-6pair': 0, 'v2-trend-1d': 0},
+    accountEquityUsd: equity,
+    settings,
+  });
+  assert.equal(idleBoth.byId['v1-funding-arb'].allocationMode, 'fixed');
+  assert.ok(idleBoth.byId['v1-funding-arb'].effectiveAllocationUsd <= 38 + 1e-6);
+  assert.equal(idleBoth.byId['v1-funding-arb'].borrowedUsd, 0);
+  assert.ok(idleBoth.byId['v2-stat-arb-6pair'].effectiveAllocationUsd > 1);
+  assert.ok(idleBoth.byId['v2-trend-1d'].effectiveAllocationUsd > 1);
+  assert.ok(Math.abs(
+    idleBoth.byId['v2-stat-arb-6pair'].effectiveAllocationUsd
+    - idleBoth.byId['v2-stat-arb-6pair'].ownAllocationUsd,
+  ) < 1e-9);
+  assert.ok(Math.abs(
+    idleBoth.byId['v2-trend-1d'].effectiveAllocationUsd
+    - idleBoth.byId['v2-trend-1d'].ownAllocationUsd,
+  ) < 1e-9);
+  assert.equal(idleBoth.byId['v2-stat-arb-6pair'].lentUsd, 0);
+  assert.equal(idleBoth.byId['v2-trend-1d'].lentUsd, 0);
+
+  const statActive = allocatePortfolio({
+    cartridges: [v1, stat, trend],
+    targetsById: {
+      'v1-funding-arb': [],
+      'v2-stat-arb-6pair': [{symbol: 'ETH-USDT-SWAP', targetContracts: 1}],
+      'v2-trend-1d': [],
+    },
+    signalsById: {
+      'v1-funding-arb': [{route: 'PROS/USDT', qty: 32, type: 'funding'}],
+      'v2-stat-arb-6pair': [{pair: 'ETH/BTC', z: 2.4, dir: -1}],
+      'v2-trend-1d': [{symbol: 'BTC-USDT-SWAP', dir: 0}],
+    },
+    openPositionsById: {'v1-funding-arb': 2, 'v2-stat-arb-6pair': 0, 'v2-trend-1d': 0},
+    accountEquityUsd: equity,
+    settings,
+  });
+  assert.ok(statActive.byId['v1-funding-arb'].effectiveAllocationUsd <= 38 + 1e-6);
+  assert.equal(statActive.byId['v1-funding-arb'].borrowedUsd, 0);
+  assert.equal(statActive.byId['v2-stat-arb-6pair'].allocationSource, 'shared');
+  assert.ok(statActive.byId['v2-stat-arb-6pair'].effectiveAllocationUsd > statActive.byId['v2-stat-arb-6pair'].ownAllocationUsd);
+  assert.ok(statActive.byId['v2-trend-1d'].lentUsd > 0);
+});
+
+test('idle capital sharing never produces negative PnL or drawdown on unused percent cartridges', async () => {
+  const dataDir = tmpDir();
+  const mgr = new CartridgeManager({dataDir});
+  mgr.update('v1-funding-arb', {allocationMode: 'fixed', allocationUsd: 38, enabled: true, mode: 'paper'});
+  mgr.update('v2-stat-arb-6pair', {allocationMode: 'percent', allocationPct: 50, enabled: true, mode: 'paper'});
+  mgr.update('v2-trend-1d', {allocationMode: 'percent', allocationPct: 50, enabled: true, mode: 'paper'});
+  mgr.updateAllocatorSettings({reserveBufferPct: 5, idleCapitalSharing: true, drawdownThrottle: true});
+  const runtime = new CartridgeRuntime({
+    dataDir,
+    manager: mgr,
+    intervalMs: 60_000,
+    getMarket: () => ({quotes: {}, specs: {}, bars4h: {}, bars1d: {}}),
+    getV2: () => ({
+      ready: true,
+      pairs: {
+        'ETH/BTC': {z: 0.2, dir: 0, beta: 1},
+        'SOL/ETH': {z: -0.1, dir: 0, beta: 1},
+      },
+      sleeves: {B: {symbols: {'BTC-USDT-SWAP': {breakout: 'inside', dir: 0, close: 100}}}},
+    }),
+    getV1Positions: () => ([
+      {id: '46c3afb4-b33a-4bc7-9fe4-71cd317cc226', route: 'PROS/USDT', qty: 32, type: 'funding'},
+      {id: '21415804-5b93-4cb5-9cb2-521a8bc96998', route: 'VVV/USDT', qty: 0.6, type: 'funding'},
+    ]),
+    getAccountEquity: () => 151.06,
+    getAllocatorSettings: () => mgr.allocatorSettings(),
+  });
+  try {
+    await runtime.evaluateAll();
+    const v1 = runtime.runtime.get('v1-funding-arb');
+    const stat = runtime.runtime.get('v2-stat-arb-6pair');
+    const trend = runtime.runtime.get('v2-trend-1d');
+    assert.ok(v1.effectiveAllocationUsd <= 38 + 1e-6);
+    assert.equal(v1.allocationSource, 'fixed');
+    for (const row of [stat, trend]) {
+      assert.ok(row.effectiveAllocationUsd > 1, 'idle percent sleeve must keep base allocation');
+      assert.equal(row.netPnlUsd, 0);
+      assert.equal(row.returnPct, 0);
+      assert.equal(row.drawdownPct, 0);
+      assert.ok(row.riskMultiplier > 0);
+    }
+    assert.equal(runtime.books.get('v2-stat-arb-6pair').netPnlUsd, 0);
+    assert.equal(runtime.books.get('v2-trend-1d').drawdownPct, 0);
   } finally {
     await runtime.stop();
     rmSync(dataDir, {recursive: true, force: true});

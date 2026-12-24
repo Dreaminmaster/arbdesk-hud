@@ -94,6 +94,8 @@ function testUiContract(){
   assert(css.includes('.bo-chip.down { color: #F6465D'),'short_breakout red chip missing');
   assert(!app.includes('style="width:'),'z-gauge must not use inline styles under CSP');
   assert(css.includes('.z-fill-25')&&css.includes('.bar-w-50'),'CSP-safe width classes missing');
+  assert(html.includes('desk-metrics.js'),'live desk metrics helper missing');
+  assert(css.includes('#btn-csv')&&css.includes('white-space: nowrap'),'CSV button must stay on one line');
 }
 
 function inferParamField(key,value){
