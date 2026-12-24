@@ -40,6 +40,7 @@ const OKX_PRESET = {
 
 const desktop = window.arbdeskDesktop || null;
 const cartridgeBridge = window.arbdesk || null;
+const deskMetrics = window.ArbDeskDeskMetrics || null;
 const KIND_LABEL = {
   "funding-arb": "期现套利",
   "stat-arb": "统计套利",
@@ -242,10 +243,16 @@ function v2SpotSymbol(symbol) {
 }
 
 function firstActiveSymbol() {
-  const v2 = state.snap?.v2?.openPositions || [];
-  if (v2.length) return v2SpotSymbol(v2[0].symbol);
+  const liveDesk = deskMetrics?.isLiveDesk?.(state.snap, state.meta) || state.snap?.mode === "live";
+  if (!liveDesk) {
+    const v2 = state.snap?.v2?.openPositions || [];
+    if (v2.length) return v2SpotSymbol(v2[0].symbol);
+  }
   const live = state.snap?.positions || [];
   if (live.length) return positionSymbol(live[0]);
+  const rows = deskMetrics?.deskPositionRows?.(state.snap, state.meta) || [];
+  const cart = rows.find((row) => row.kind === "cartridge");
+  if (cart?.position?.symbol) return pairOf(cart.position.symbol);
   return "";
 }
 
@@ -300,15 +307,22 @@ function renderHeader() {
   const link = snap?.link;
   $("run-line").textContent = !snap?.ready ? "连接中" : link === "down" || link === "recovering" ? "重连中" : (running ? "运行中" : "已暂停");
   $("btn-run").textContent = running ? "暂停" : "启动";
-  const v2 = snap?.v2?.ready ? snap.v2 : (snap?.v2 || null);
-  const bal = v2?.blended?.equity ?? availableBalance(snap);
-  $("kpi-balance").textContent = snap ? usdt(bal) : "—";
-  $("kpi-exposure").textContent = snap ? usdt(v2?.blended?.grossUsd ?? snap.risk?.totalExposureUsd) : "—";
-  const pnl = v2?.blended?.pnlUsd ?? snap?.risk?.dailyPnl;
+  const kpis = deskMetrics?.deskKpis
+    ? deskMetrics.deskKpis(snap, meta)
+    : {
+        balanceUsd: availableBalance(snap),
+        exposureUsd: snap?.risk?.totalExposureUsd,
+        pnlUsd: snap?.risk?.dailyPnl,
+        positionsCount: (snap?.positions || []).length,
+        routesCount: snap?.routeCount || 0,
+      };
+  $("kpi-balance").textContent = snap ? usdt(kpis.balanceUsd) : "—";
+  $("kpi-exposure").textContent = snap ? usdt(kpis.exposureUsd) : "—";
+  const pnl = kpis.pnlUsd;
   $("kpi-pnl").textContent = snap ? usdt(pnl, 4) : "—";
   $("kpi-pnl").className = `kpi-value mono ${pnlClass(pnl)}`;
-  $("kpi-positions").textContent = String((v2?.openPositions || snap?.positions || []).length);
-  $("kpi-routes").textContent = String(v2?.pairs ? Object.keys(v2.pairs || {}).length : (snap?.routeCount || 0));
+  $("kpi-positions").textContent = String(kpis.positionsCount || 0);
+  $("kpi-routes").textContent = String(kpis.routesCount || 0);
   $("scan-line").textContent = snap ? `扫描 ${snap.scans || 0} · ${snap.elapsed || 0} ms` : "扫描 —";
   $("clock-line").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
 }
@@ -317,14 +331,10 @@ function emptyRow(cols, text) {
   return `<tr><td class="empty" colspan="${cols}">${text}</td></tr>`;
 }
 
-function renderPositions() {
-  const v2rows = state.snap?.v2?.ready ? (state.snap.v2.openPositions || []) : null;
-  if (v2rows) {
-    $("pos-count").textContent = String(v2rows.length);
-    $("positions-body").innerHTML = v2rows.length ? v2rows.map((p) => {
-      const symbol = v2SpotSymbol(p.symbol);
-      const selected = state.selectedId === `${p.sleeve}:${p.symbol}` ? " selected" : "";
-      return `<tr data-kind="v2-position" data-id="${p.sleeve}:${p.symbol}" data-symbol="${symbol}" data-entry="${p.avgPx ?? ""}" class="${selected}">
+function renderV2PositionRow(p) {
+  const symbol = v2SpotSymbol(p.symbol);
+  const selected = state.selectedId === `${p.sleeve}:${p.symbol}` ? " selected" : "";
+  return `<tr data-kind="v2-position" data-id="${p.sleeve}:${p.symbol}" data-symbol="${symbol}" data-entry="${p.avgPx ?? ""}" class="${selected}">
         <td>${symbol}</td>
         <td>${p.sleeve === "C" ? "Sleeve C 统计套利" : "Sleeve B 趋势"}</td>
         <td>${p.side === "long" ? "多" : "空"} ${p.symbol || ""}</td>
@@ -335,18 +345,15 @@ function renderPositions() {
         <td class="num ${pnlClass(p.unrealPnlUsd)}">${p.unrealPnlUsd == null ? "—" : `${num(p.unrealPnlUsd, 4)} USDT`}</td>
         <td></td>
       </tr>`;
-    }).join("") : emptyRow(9, "无持仓");
-    return;
-  }
-  const rows = state.snap?.positions || [];
-  $("pos-count").textContent = String(rows.length);
-  $("positions-body").innerHTML = rows.length ? rows.map((p) => {
-    const notional = (p.qty || 0) * (p.entryBuy || 0);
-    const mark = markForPosition(p);
-    const funding = p.fundingActual ?? p.paperFunding;
-    const mtm = p.signal?.mtm;
-    const selected = state.selectedId === p.id ? " selected" : "";
-    return `<tr data-kind="position" data-id="${p.id}" data-symbol="${positionSymbol(p)}" data-entry="${p.entryBuy ?? ""}" class="${selected}">
+}
+
+function renderV1PositionRow(p) {
+  const notional = (p.qty || 0) * (p.entryBuy || 0);
+  const mark = markForPosition(p);
+  const funding = p.fundingActual ?? p.paperFunding;
+  const mtm = p.signal?.mtm;
+  const selected = state.selectedId === p.id ? " selected" : "";
+  return `<tr data-kind="position" data-id="${p.id}" data-symbol="${positionSymbol(p)}" data-entry="${p.entryBuy ?? ""}" class="${selected}">
       <td>${positionSymbol(p) || p.route || "—"}</td>
       <td>${STRATEGY_LABEL[p.type] || p.type || "—"}</td>
       <td>${legsDesk(p.legs)}</td>
@@ -360,6 +367,47 @@ function renderPositions() {
         <button class="btn ghost" data-close="${p.id}" type="button">平仓</button>
       </td>
     </tr>`;
+}
+
+function renderCartridgePositionRow(cart, p) {
+  const symbol = pairOf(p.symbol || p.instId || "");
+  const qtyAbs = Math.abs(+p.qty || 0);
+  const entry = p.avg ?? p.avgPx ?? p.entryBuy;
+  const mark = p.markPx ?? entry;
+  const notional = qtyAbs * (+mark || +entry || 0);
+  const unreal = p.unrealUsd ?? p.unrealPnlUsd;
+  const side = (+p.qty || 0) >= 0 ? "多" : "空";
+  const id = `${cart.id}:${p.symbol || p.instId || ""}`;
+  const selected = state.selectedId === id ? " selected" : "";
+  return `<tr data-kind="cartridge-position" data-id="${esc(id)}" data-symbol="${esc(symbol)}" data-entry="${entry ?? ""}" class="${selected}">
+      <td>${esc(symbol || "—")}</td>
+      <td>${esc(cart.name || cart.id)}</td>
+      <td>${side} ${esc(p.symbol || "")}</td>
+      <td class="num">${qty(p.qty)}</td>
+      <td class="num">${num(notional)} USDT</td>
+      <td class="num">${entry == null ? "—" : num(entry, 4)} / ${mark == null ? "—" : num(mark, 4)}</td>
+      <td class="num">—</td>
+      <td class="num ${pnlClass(unreal)}">${unreal == null ? "—" : `${num(unreal, 4)} USDT`}</td>
+      <td></td>
+    </tr>`;
+}
+
+function renderPositions() {
+  const liveDesk = deskMetrics?.isLiveDesk?.(state.snap, state.meta) || state.snap?.mode === "live";
+  if (!liveDesk && state.snap?.v2?.ready) {
+    const v2rows = state.snap.v2.openPositions || [];
+    $("pos-count").textContent = String(v2rows.length);
+    $("positions-body").innerHTML = v2rows.length ? v2rows.map(renderV2PositionRow).join("") : emptyRow(9, "无持仓");
+    return;
+  }
+  const selectedRows = deskMetrics?.deskPositionRows
+    ? deskMetrics.deskPositionRows(state.snap, state.meta)
+    : (state.snap?.positions || []).map((p) => ({ kind: "v1", position: p }));
+  $("pos-count").textContent = String(selectedRows.length);
+  $("positions-body").innerHTML = selectedRows.length ? selectedRows.map((row) => {
+    if (row.kind === "v2") return renderV2PositionRow(row.position);
+    if (row.kind === "cartridge") return renderCartridgePositionRow(row.cartridge, row.position);
+    return renderV1PositionRow(row.position);
   }).join("") : emptyRow(9, "无持仓");
 }
 
@@ -545,16 +593,35 @@ function renderTrendSignals(cartridge) {
   }).join("")}</div>`;
 }
 
+function renderSignalTable(headers, rows, formatCell) {
+  if (!rows.length) return `<div class="muted">暂无实时信号</div>`;
+  return `<table class="signal-table"><thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>
+      ${rows.map((row) => `<tr>${row.map((cell, i) => `<td>${formatCell ? formatCell(cell, i, headers[i]) : esc(cell ?? "—")}</td>`).join("")}</tr>`).join("")}
+    </tbody></table>`;
+}
+
 function renderGenericSignals(cartridge) {
   const signals = cartridge?.runtime?.signals;
   if (signals == null || (typeof signals === "object" && !Object.keys(signals).length)) {
     return `<div class="muted">暂无实时信号</div>`;
   }
+  if (deskMetrics?.cartridgeSignalTable) {
+    const table = deskMetrics.cartridgeSignalTable(cartridge);
+    return renderSignalTable(table.headers, table.rows, (cell, _i, header) => {
+      if (header === "数量" || header === "现价" || header === "止损" || header === "Z-Score" || header === "Beta") {
+        return cell == null || cell === "—" ? "—" : (header === "数量" ? qty(cell) : num(cell, header === "Z-Score" || header === "Beta" ? 2 : 4));
+      }
+      if (header === "类型") return esc(STRATEGY_LABEL[cell] || cell || "—");
+      if (header === "方向") return esc(dirLabel(cell).text);
+      return esc(cell ?? "—");
+    });
+  }
   if (Array.isArray(signals)) {
-    const keys = [...new Set(signals.flatMap((row) => Object.keys(row || {})))].slice(0, 6);
-    return `<table class="signal-table"><thead><tr>${keys.map((k) => `<th>${esc(k)}</th>`).join("")}</tr></thead><tbody>
-      ${signals.map((row) => `<tr>${keys.map((k) => `<td>${esc(row?.[k] ?? "—")}</td>`).join("")}</tr>`).join("")}
-    </tbody></table>`;
+    return renderSignalTable(["标的", "数量", "类型"], signals.map((row) => [
+      pairOf(row.route || row.symbol || row.pair || "") || row.route || row.symbol || "—",
+      row.qty ?? row.targetContracts ?? "—",
+      STRATEGY_LABEL[row.type] || row.type || row.reason || "—",
+    ]));
   }
   if (typeof signals === "object") {
     return Object.entries(signals).map(([key, value]) => {
@@ -568,10 +635,29 @@ function renderGenericSignals(cartridge) {
 function renderCartridgeSignals(cartridge, { compact = false } = {}) {
   if (!cartridge) return `<div class="muted">选择磁带查看实时信号</div>`;
   if (cartridge.kind === "stat-arb") {
+    if (!compact) {
+      const table = deskMetrics?.cartridgeSignalTable?.(cartridge);
+      if (table?.rows?.length) {
+        return `<div class="v2-section-title">Z-Score · ±2.0</div>${renderSignalTable(table.headers, table.rows, (cell, _i, header) => {
+          if (header === "Z-Score" || header === "Beta") return cell == null ? "—" : num(cell, 2);
+          if (header === "方向") return esc(dirLabel(cell).text);
+          return esc(cell ?? "—");
+        })}`;
+      }
+    }
     const body = renderStatArbSignals(cartridge);
     return `<div class="v2-section-title">Z-Score · ±2.0</div>${compact ? `<div class="desk-z-grid">${body}</div>` : body}`;
   }
   if (cartridge.kind === "trend-1d") {
+    if (!compact) {
+      const table = deskMetrics?.cartridgeSignalTable?.(cartridge);
+      if (table?.rows?.length) {
+        return `<div class="v2-section-title">1D 突破</div>${renderSignalTable(table.headers, table.rows, (cell, _i, header) => {
+          if (header === "现价" || header === "止损") return cell == null ? "—" : num(cell, 4);
+          return esc(cell ?? "—");
+        })}`;
+      }
+    }
     return `<div class="v2-section-title">1D 突破</div>${renderTrendSignals(cartridge)}`;
   }
   return renderGenericSignals(cartridge);
@@ -649,7 +735,7 @@ function synthesizeFallbackDeck() {
       runtime.netPnlUsd = snap.risk?.dailyPnl ?? v2.blended?.pnlUsd ?? null;
       runtime.openPositionsCount = (snap.positions || []).length;
       runtime.status = snap.running ? "running" : "idle";
-      runtime.signals = (snap.positions || []).map((p) => ({ id: p.id, route: p.route, qty: p.qty, type: p.type }));
+      runtime.signals = (snap.positions || []).map((p) => ({ route: p.route, qty: p.qty, type: p.type }));
     }
     if (runtime.equityUsd != null && runtime.netPnlUsd != null && +base.allocationUsd) {
       runtime.returnPct = (+runtime.netPnlUsd / +base.allocationUsd) * 100;
@@ -1259,7 +1345,10 @@ async function showJob(id) {
 function candidateSymbols() {
   const set = [];
   const push = (s) => { if (s && !set.includes(s)) set.push(s); };
-  for (const p of state.snap?.v2?.openPositions || []) push(v2SpotSymbol(p.symbol));
+  const liveDesk = deskMetrics?.isLiveDesk?.(state.snap, state.meta) || state.snap?.mode === "live";
+  if (!liveDesk) {
+    for (const p of state.snap?.v2?.openPositions || []) push(v2SpotSymbol(p.symbol));
+  }
   for (const p of state.snap?.positions || []) push(positionSymbol(p));
   for (const r of (state.snap?.rows || []).slice(0, 12)) push(routeSymbol(r));
   for (const s of state.meta?.cfg?.symbols || []) push(pairOf(s));
@@ -1833,6 +1922,8 @@ window.ArbDeskDeck = {
   breakoutTone,
   synthesizeFallbackDeck,
   KIND_LABEL,
+  deskKpis: (...args) => deskMetrics?.deskKpis?.(...args),
+  deskPositionRows: (...args) => deskMetrics?.deskPositionRows?.(...args),
 };
 
 boot().catch((e) => toast(e.message));

@@ -220,8 +220,12 @@ export function allocatePortfolio({
   }
 
   if (cfg.idleCapitalSharing) {
-    const idleRows = rows.filter((row) => row.idle && row.ownAllocationUsd > 0);
-    const activeRows = rows.filter((row) => !row.idle && row.effectiveAllocationUsd >= 0 && row.riskMultiplier > 0 && cartridges.find((c) => c.id === row.id)?.enabled !== false);
+    // Idle sharing is percent-only: fixed cartridges keep a hard allocationUsd cap
+    // and never borrow from, or lend to, percent-mode cartridges.
+    const enabled = (id) => cartridges.find((c) => c.id === id)?.enabled !== false;
+    const percentRows = rows.filter((row) => row.allocationMode === 'percent' && enabled(row.id));
+    const idleRows = percentRows.filter((row) => row.idle && row.ownAllocationUsd > 0);
+    const activeRows = percentRows.filter((row) => !row.idle && row.effectiveAllocationUsd >= 0 && row.riskMultiplier > 0);
     const idlePool = idleRows.reduce((sum, row) => sum + row.ownAllocationUsd, 0);
     const activeWeight = activeRows.reduce((sum, row) => sum + Math.max(row.ownAllocationUsd, 1e-9), 0);
     if (idlePool > 1e-12 && activeRows.length && activeWeight > 0) {

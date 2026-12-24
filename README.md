@@ -144,9 +144,10 @@ Release [`desktop-latest`](https://github.com/Dreaminmaster/arbdesk-hud/releases
 - `allocationMode: "percent"` 时用 `allocationPct`（0–100）乘以可分配净值
 - 默认保留 `reserveBufferPct=5` 作为手续费与维持保证金缓冲
 - 固定金额 + 百分比合计超过可分配净值时按比例归一，避免超额占用保证金
-- `idleCapitalSharing` 默认开启：无持仓且无目标信号的启用磁带，其未用预算可借给有信号的磁带，仍受借款磁带自己的 `maxLeverage` / `stopLossPct` / `maxDrawdownPct` 约束
+- `idleCapitalSharing` 默认开启：仅在启用的 `percent` 磁带之间调度闲置预算。`fixed` 磁带（如 `v1-funding-arb`）的 `allocationUsd` 是硬上限，不会借入百分比磁带的闲置资金。若所有 `percent` 磁带都闲置，各自保留基础 `effectiveAllocationUsd`，不会掉到 `$0`。借出闲置预算不计为交易亏损
 - `drawdownThrottle` 默认开启：回撤达到 `maxDrawdownPct` 的 50% 后，风险乘数从 `1.0x` 平滑降到 `0.5x`；触及 100% 时目标仓位归零
 - 账户净值：`live` 用 OKX 统一账户可用 USDT + 实盘敞口；`paper`/`demo` 用模拟盘权益
+- 工作台顶部 KPI 与底部持仓表在 `live` 模式展示真实 OKX 可用余额、实盘敞口、实盘净盈亏和 `state.positions`（外加实盘磁带持仓）；仅 `paper` 模式回退到 `state.v2` 模拟盘数字
 - 最小名义保护：目标名义落在最小合约名义的 50%–100% 且加到 1 张最小合约仍不超过风险上限时向上取整；否则写入 `runtime.skippedMinNotional`
 - 组合设置落盘 `<dataDir>/strategies/.allocator.json`，可用 `POST /api/strategies/allocator` 热更新
 
@@ -398,7 +399,7 @@ Electron main.mjs
 | 字段 | 默认 | 规则 |
 | --- | --- | --- |
 | `reserveBufferPct` | `5` | `0` ~ `50`，始终从账户总净值预留 |
-| `idleCapitalSharing` | `true` | 有信号磁带可借用闲置磁带未用预算 |
+| `idleCapitalSharing` | `true` | 仅 `percent` 磁带之间借用闲置预算；`fixed` 磁带不参与借入/借出 |
 | `drawdownThrottle` | `true` | 回撤超过 `maxDrawdownPct` 一半后平滑降仓 |
 
 出厂默认参数：
