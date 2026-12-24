@@ -25,6 +25,8 @@ test('seeds three factory cartridges and never overwrites user edits', () => {
     assert.equal(list[0].kind, 'funding-arb');
     assert.equal(list[0].mode, 'paper');
     assert.equal(list[0].allocationUsd, 45);
+    assert.equal(list[0].allocationMode, 'fixed');
+    assert.equal(list[0].allocationPct, 0);
     assert.equal(list[0].risk.nativeStopLoss, true);
     assert.equal(list[1].kind, 'stat-arb');
     assert.equal(list[1].params.lookbackBars, 180);

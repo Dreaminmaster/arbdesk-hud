@@ -5,6 +5,12 @@
 import {existsSync, mkdirSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {atomicWriteJson} from './cartridges.mjs';
+import {
+  allocatePortfolio,
+  DEFAULT_ALLOCATOR_SETTINGS,
+  minContractNotionalUsd,
+  quotePrice,
+} from './allocator.mjs';
 import {LiveProtectionSession, stopPriceFromPct} from './live-protection.mjs';
 import {OkxLiveClient, symbolToInstId} from './okx-live-client.mjs';
 import {PAIRS, SYMBOLS, pairKey} from './v2-strategies.mjs';
@@ -37,15 +43,24 @@ function positionNotional(pos, quote, spec) {
   return Math.abs(Number(pos.qty || 0)) * mult * px;
 }
 
-export function applyRiskCaps({cartridge, targets, book, quotes = {}, specs = {}}) {
-  const allocation = Number(cartridge.allocationUsd) || 0;
+export function applyRiskCaps({
+  cartridge,
+  targets,
+  book,
+  quotes = {},
+  specs = {},
+  allocationUsd = null,
+  riskMultiplier = 1,
+} = {}) {
+  const allocation = Number(allocationUsd ?? cartridge.allocationUsd) || 0;
   const maxLev = Number(cartridge.risk?.maxLeverage ?? 1);
   const maxDd = Number(cartridge.risk?.maxDrawdownPct ?? 100);
   const equity = Number(book?.equityUsd ?? allocation);
   const peak = Math.max(Number(book?.peakEquity ?? allocation), equity, allocation);
   const drawdownPct = peak > 0 ? ((peak - equity) / peak) * 100 : 0;
-  const flatten = drawdownPct + 1e-12 >= maxDd;
-  const budget = allocation * maxLev;
+  const multiplier = Number.isFinite(Number(riskMultiplier)) ? Math.max(0, Number(riskMultiplier)) : 1;
+  const flatten = drawdownPct + 1e-12 >= maxDd || multiplier <= 0;
+  const budget = allocation * maxLev * (flatten ? 0 : multiplier);
   const cleaned = [];
   let gross = 0;
   for (const row of targets || []) {
@@ -72,7 +87,14 @@ export function applyRiskCaps({cartridge, targets, book, quotes = {}, specs = {}
     });
     gross += notional;
   }
-  if (!flatten && budget > 0 && gross > budget + 1e-9) {
+  if (!flatten && budget <= 1e-12) {
+    for (const row of cleaned) {
+      row.targetContracts = 0;
+      row.notional = 0;
+      row.reason = (row.reason ? row.reason + ' · ' : '') + 'allocation/leverage cap';
+    }
+    gross = 0;
+  } else if (!flatten && budget > 0 && gross > budget + 1e-9) {
     const scale = budget / gross;
     for (const row of cleaned) {
       row.targetContracts *= scale;
@@ -82,6 +104,71 @@ export function applyRiskCaps({cartridge, targets, book, quotes = {}, specs = {}
     gross = budget;
   }
   return {targets: cleaned, flatten, drawdownPct, grossUsd: gross, budgetUsd: budget};
+}
+
+export function applyMinNotionalGuard({
+  targets = [],
+  quotes = {},
+  specs = {},
+  riskCapUsd = 0,
+} = {}) {
+  const skippedMinNotional = [];
+  const kept = [];
+  const candidates = [];
+  let gross = 0;
+  for (const row of targets || []) {
+    if (!row?.symbol) continue;
+    const symbol = symbolToInstId(row.symbol);
+    const spec = specs[symbol] || specs[row.symbol] || null;
+    const quote = quotes[symbol] || quotes[row.symbol];
+    const px = quotePrice(quote) || 1;
+    const qty = Number(row.targetContracts) || 0;
+    const mult = Number(spec?.ctVal ?? 1) * Number(spec?.ctMult ?? 1);
+    const targetUsd = Math.abs(qty) * mult * px;
+    const minNotionalUsd = spec ? minContractNotionalUsd(spec, px) : 0;
+    const minSz = Number(spec?.minSz);
+    if (Math.abs(qty) < 1e-12 || !spec || !Number.isFinite(minSz) || minSz <= 0 || minNotionalUsd <= 0) {
+      kept.push({...row, symbol, targetContracts: qty, notional: targetUsd});
+      gross += targetUsd;
+      continue;
+    }
+    if (Math.abs(qty) + 1e-12 >= minSz && targetUsd + 1e-12 >= minNotionalUsd) {
+      kept.push({...row, symbol, targetContracts: qty, notional: targetUsd});
+      gross += targetUsd;
+      continue;
+    }
+    candidates.push({row: {...row, symbol}, qty, targetUsd, minNotionalUsd, minSz, px, mult});
+  }
+
+  const cap = Math.max(0, Number(riskCapUsd) || 0);
+  for (const item of candidates) {
+    const ratio = item.minNotionalUsd > 0 ? item.targetUsd / item.minNotionalUsd : 0;
+    const roundedUsd = item.minNotionalUsd;
+    const canRound = ratio + 1e-12 >= 0.5 && ratio < 1 - 1e-12 && gross + roundedUsd <= cap + 1e-9;
+    if (canRound) {
+      const qty = Math.sign(item.qty || 1) * item.minSz;
+      kept.push({
+        ...item.row,
+        targetContracts: qty,
+        notional: roundedUsd,
+        reason: (item.row.reason ? item.row.reason + ' · ' : '') + 'min-notional round-up',
+      });
+      gross += roundedUsd;
+      continue;
+    }
+    skippedMinNotional.push({
+      symbol: item.row.symbol,
+      targetUsd: item.targetUsd,
+      minNotionalUsd: item.minNotionalUsd,
+    });
+    kept.push({
+      ...item.row,
+      targetContracts: 0,
+      notional: 0,
+      reason: (item.row.reason ? item.row.reason + ' · ' : '') + 'skipped min notional',
+    });
+  }
+  return {targets: kept, skippedMinNotional, grossUsd: gross};
 }
 
 function builtinSignals(cartridge, ctx) {
@@ -148,6 +235,8 @@ export class CartridgeRuntime {
     getV1Positions = () => [],
     getEngineMode = () => 'paper',
     getLiveClient = () => null,
+    getAccountEquity = null,
+    getAllocatorSettings = null,
     protection = null,
   } = {}) {
     if (!dataDir) throw new Error('dataDir is required');
@@ -160,6 +249,8 @@ export class CartridgeRuntime {
     this.getV1Positions = getV1Positions;
     this.getEngineMode = getEngineMode;
     this.getLiveClient = getLiveClient;
+    this.getAccountEquity = getAccountEquity;
+    this.getAllocatorSettings = getAllocatorSettings;
     this.stateDir = join(dataDir, 'strategies', '.runtime');
     mkdirSync(this.stateDir, {recursive: true});
     this.books = new Map();
@@ -169,7 +260,91 @@ export class CartridgeRuntime {
     this.stopped = true;
     this.evaluating = false;
     this.lastError = null;
+    this.lastAllocator = null;
+    this.lastPrepared = new Map();
+    this.allocating = false;
     this.loadBooks();
+  }
+
+  allocatorSettings() {
+    if (typeof this.getAllocatorSettings === 'function') {
+      return this.getAllocatorSettings() || this.manager.allocatorSettings?.() || {...DEFAULT_ALLOCATOR_SETTINGS};
+    }
+    return this.manager.allocatorSettings?.() || {...DEFAULT_ALLOCATOR_SETTINGS};
+  }
+
+  fallbackAccountEquity() {
+    let sum = 0;
+    for (const cart of this.manager.list()) {
+      if (cart.enabled === false) continue;
+      const book = this.books.get(cart.id);
+      sum += Number(book?.equityUsd ?? cart.allocationUsd) || 0;
+    }
+    return sum;
+  }
+
+  accountEquityUsd() {
+    if (typeof this.getAccountEquity === 'function') {
+      const n = Number(this.getAccountEquity());
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+    return this.fallbackAccountEquity();
+  }
+
+  allocationFor(id) {
+    return this.lastAllocator?.byId?.[id] || null;
+  }
+
+  allocatorSummary() {
+    if (this.lastAllocator?.summary) return {...this.lastAllocator.summary};
+    const computed = this.computeAllocator();
+    return {...computed.summary};
+  }
+
+  computeAllocator(prepared = null) {
+    const cartridges = this.manager.list();
+    const books = {};
+    const targetsById = {};
+    const signalsById = {};
+    const openPositionsById = {};
+    for (const cart of cartridges) {
+      const book = this.ensureBook(cart);
+      books[cart.id] = book;
+      const prep = prepared?.get(cart.id) || this.lastPrepared.get(cart.id) || {};
+      const runtime = this.runtime.get(cart.id) || {};
+      targetsById[cart.id] = prep.targets || [];
+      signalsById[cart.id] = prep.signals || runtime.signals || [];
+      openPositionsById[cart.id] = Object.values(book.positions || {}).filter((p) => p && Math.abs(Number(p.qty) || 0) > 0).length;
+    }
+    this.allocating = true;
+    try {
+      const result = allocatePortfolio({
+        cartridges,
+        books,
+        targetsById,
+        signalsById,
+        openPositionsById,
+        accountEquityUsd: this.accountEquityUsd(),
+        settings: this.allocatorSettings(),
+      });
+      this.lastAllocator = result;
+      return result;
+    } finally {
+      this.allocating = false;
+    }
+  }
+
+  rebaseFlatBook(cart, allocationUsd) {
+    const book = this.ensureBook(cart);
+    const nextAlloc = Number(allocationUsd);
+    if (!Number.isFinite(nextAlloc) || nextAlloc < 0) return book;
+    if (Object.keys(book.positions || {}).length > 0) return book;
+    if (Math.abs(Number(book.startEquity) - nextAlloc) < 1e-9 && Math.abs(Number(book.cash) - nextAlloc) < 1e-9) return book;
+    const next = emptyBook(nextAlloc);
+    next.fills = book.fills || [];
+    this.books.set(cart.id, next);
+    this.persistBook(cart.id);
+    return next;
   }
 
   bookPath(id) {
@@ -346,19 +521,26 @@ export class CartridgeRuntime {
     return new OkxLiveClient({exchange: raw});
   }
 
-  async evaluateCartridge(cart, ctx) {
+  async prepareCartridge(cart, ctx) {
     const book = this.markBook(cart, ctx.quotes || {}, ctx.specs || {});
-    let signals = [];
-    let targets = [];
     if (!cart.enabled) {
-      this.runtime.set(cart.id, this.runtimeView(cart, book, {status: 'disabled', signals: []}));
-      return this.runtime.get(cart.id);
+      const prepared = {cart, book, signals: [], targets: [], error: null, disabled: true};
+      this.lastPrepared.set(cart.id, prepared);
+      return prepared;
     }
     try {
+      let signals = [];
+      let targets = [];
       if (cart.entry) {
         const evaluate = await this.manager.loadEvaluate(cart);
+        const lastAlloc = this.runtime.get(cart.id)?.effectiveAllocationUsd;
+        const sizingCart = {
+          ...cart,
+          allocationUsd: Number.isFinite(Number(lastAlloc)) ? Number(lastAlloc) : cart.allocationUsd,
+          effectiveAllocationUsd: Number.isFinite(Number(lastAlloc)) ? Number(lastAlloc) : cart.allocationUsd,
+        };
         const result = await evaluate({
-          cartridge: cart,
+          cartridge: sizingCart,
           nowMs: ctx.nowMs,
           quotes: ctx.quotes || {},
           bars4h: ctx.bars4h || {},
@@ -373,36 +555,70 @@ export class CartridgeRuntime {
         signals = built.signals;
         targets = built.targets;
       }
+      const prepared = {cart, book, signals, targets, error: null, disabled: false};
+      this.lastPrepared.set(cart.id, prepared);
+      return prepared;
     } catch (e) {
+      const prepared = {cart, book, signals: [], targets: [], error: e?.message || String(e), disabled: false};
+      this.lastPrepared.set(cart.id, prepared);
+      return prepared;
+    }
+  }
+
+  async executeCartridge(prepared, allocation, ctx) {
+    const cart = prepared.cart;
+    const book = prepared.book;
+    if (prepared.disabled) {
+      this.runtime.set(cart.id, this.runtimeView(cart, book, {
+        status: 'disabled',
+        signals: [],
+        allocation,
+      }));
+      return this.runtime.get(cart.id);
+    }
+    if (prepared.error) {
       this.runtime.set(cart.id, this.runtimeView(cart, book, {
         status: 'error',
-        lastError: e?.message || String(e),
+        lastError: prepared.error,
         signals: [],
+        allocation,
       }));
       return this.runtime.get(cart.id);
     }
 
+    const effective = Number(allocation?.effectiveAllocationUsd ?? cart.allocationUsd) || 0;
+    this.rebaseFlatBook(cart, effective);
+    const liveBook = this.markBook(cart, ctx.quotes || {}, ctx.specs || {});
     const capped = applyRiskCaps({
       cartridge: cart,
-      targets,
-      book,
+      targets: prepared.targets,
+      book: liveBook,
       quotes: ctx.quotes || {},
       specs: ctx.specs || {},
+      allocationUsd: effective,
     });
+    const guarded = capped.flatten
+      ? {targets: capped.targets, skippedMinNotional: []}
+      : applyMinNotionalGuard({
+        targets: capped.targets,
+        quotes: ctx.quotes || {},
+        specs: ctx.specs || {},
+        riskCapUsd: capped.budgetUsd,
+      });
 
     const live = cart.mode === 'live' && this.getEngineMode() === 'live';
     const fills = [];
     // Built-in funding-arb live execution stays on the v1 engine to preserve existing positions.
     const skipBuiltinLive = cart.kind === 'funding-arb' && !cart.entry;
     if (cart.entry || cart.kind === 'custom') {
-      for (const target of capped.targets) {
+      for (const target of guarded.targets) {
         const fill = live && !skipBuiltinLive
           ? await this.liveFill(cart, target, ctx.quotes || {}, ctx.specs || {})
           : this.paperFill(cart, target, ctx.quotes || {}, ctx.specs || {});
         if (fill) fills.push(fill);
       }
     } else if (live && cart.kind !== 'funding-arb') {
-      for (const target of capped.targets) {
+      for (const target of guarded.targets) {
         const fill = await this.liveFill(cart, target, ctx.quotes || {}, ctx.specs || {});
         if (fill) fills.push(fill);
       }
@@ -411,11 +627,29 @@ export class CartridgeRuntime {
     const marked = this.markBook(cart, ctx.quotes || {}, ctx.specs || {});
     this.runtime.set(cart.id, this.runtimeView(cart, marked, {
       status: capped.flatten ? 'halted' : (live ? 'live' : 'paper'),
-      signals,
+      signals: prepared.signals,
       lastEvalAt: ctx.nowMs,
       lastFills: fills,
+      allocation,
+      skippedMinNotional: guarded.skippedMinNotional,
     }));
     return this.runtime.get(cart.id);
+  }
+
+  async evaluateCartridge(cart, ctx) {
+    const preparedMap = new Map();
+    for (const row of this.manager.list()) {
+      preparedMap.set(row.id, row.id === cart.id ? await this.prepareCartridge(row, ctx) : (this.lastPrepared.get(row.id) || {
+        cart: row,
+        book: this.ensureBook(row),
+        signals: this.runtime.get(row.id)?.signals || [],
+        targets: [],
+        error: null,
+        disabled: row.enabled === false,
+      }));
+    }
+    const allocated = this.computeAllocator(preparedMap);
+    return this.executeCartridge(preparedMap.get(cart.id), allocated.byId[cart.id], ctx);
   }
 
   runtimeView(cart, book, extra = {}) {
@@ -423,6 +657,8 @@ export class CartridgeRuntime {
     const equity = Number(book.equityUsd) || start;
     const net = Number(book.netPnlUsd) || 0;
     const protection = this.protection.snapshot();
+    const allocation = extra.allocation || this.allocationFor(cart.id) || {};
+    const mode = cart.allocationMode === 'percent' ? 'percent' : 'fixed';
     return {
       status: extra.status || (cart.enabled ? cart.mode : 'disabled'),
       equityUsd: equity,
@@ -440,15 +676,21 @@ export class CartridgeRuntime {
         blockedDuplicateEntries: protection.blockedDuplicateEntries || [],
       },
       signals: extra.signals || [],
+      effectiveAllocationUsd: Number(allocation.effectiveAllocationUsd ?? cart.allocationUsd) || 0,
+      allocationSource: allocation.allocationSource || mode,
+      riskMultiplier: Number.isFinite(Number(allocation.riskMultiplier)) ? Number(allocation.riskMultiplier) : 1,
+      skippedMinNotional: extra.skippedMinNotional || allocation.skippedMinNotional || [],
     };
   }
 
   decorate(cartridges = this.manager.list()) {
     return cartridges.map((cart) => {
       const book = this.ensureBook(cart);
+      if (!this.lastAllocator && !this.allocating) this.computeAllocator();
       const runtime = this.runtime.get(cart.id) || this.runtimeView(cart, book, {
         status: cart.enabled ? 'idle' : 'disabled',
         signals: [],
+        allocation: this.allocationFor(cart.id),
       });
       return {...cart, runtime};
     });
@@ -461,12 +703,16 @@ export class CartridgeRuntime {
   hotApply(cartridge) {
     if (!cartridge) return;
     const book = this.ensureBook(cartridge);
-    if (Number(cartridge.allocationUsd) !== Number(book.startEquity) && Object.keys(book.positions || {}).length === 0) {
-      const next = emptyBook(cartridge.allocationUsd);
+    const configured = cartridge.allocationMode === 'percent'
+      ? Number(this.runtime.get(cartridge.id)?.effectiveAllocationUsd ?? cartridge.allocationUsd)
+      : Number(cartridge.allocationUsd);
+    if (Number(configured) !== Number(book.startEquity) && Object.keys(book.positions || {}).length === 0) {
+      const next = emptyBook(configured);
       next.fills = book.fills || [];
       this.books.set(cartridge.id, next);
       this.persistBook(cartridge.id);
     }
+    this.lastAllocator = null;
     const current = this.runtime.get(cartridge.id);
     if (current) {
       current.status = cartridge.enabled ? (current.status === 'disabled' ? cartridge.mode : current.status) : 'disabled';
@@ -484,9 +730,14 @@ export class CartridgeRuntime {
       v2: this.getV2(),
       v1Positions: this.getV1Positions() || [],
     };
+    const prepared = new Map();
     for (const cart of this.manager.list()) {
       this.ensureBook(cart);
-      await this.evaluateCartridge(cart, ctx);
+      prepared.set(cart.id, await this.prepareCartridge(cart, ctx));
+    }
+    const allocated = this.computeAllocator(prepared);
+    for (const cart of this.manager.list()) {
+      await this.executeCartridge(prepared.get(cart.id), allocated.byId[cart.id], ctx);
     }
     return this.listWithRuntime();
   }

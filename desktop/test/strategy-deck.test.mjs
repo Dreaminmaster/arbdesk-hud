@@ -63,6 +63,8 @@ function testUiContract(){
   const app=read('ui/app.js');
   const css=read('ui/styles.css');
   assert(html.includes('策略磁带'),'strategy deck tab missing');
+  assert(html.includes('账户总净值')&&html.includes('安全缓冲')&&html.includes('可分配资金'),'allocator strip missing');
+  assert(html.includes('闲置资金自动调度')&&html.includes('回撤自动降仓'),'allocator toggles missing');
   assert(html.includes('活跃磁带与实时信号'),'workbench cartridge panel title missing');
   assert(html.includes('导入磁带')&&html.includes('打开本地目录'),'deck action buttons missing');
   assert(html.includes('保存并热生效'),'hot save button missing');
@@ -71,6 +73,10 @@ function testUiContract(){
   assert(app.includes('/api/strategies/update'),'UI must call update');
   assert(app.includes('/api/strategies/import'),'UI must call import');
   assert(app.includes('/api/strategies/export'),'UI must call export');
+  assert(app.includes('/api/strategies/allocator'),'UI must call allocator settings');
+  assert(app.includes('effectiveAllocationUsd'),'UI must show effective allocation');
+  assert(app.includes('按净值 %')&&app.includes('固定 $'),'allocation mode switch missing');
+  assert(!app.includes('src-badge ${cart.builtin ? "builtin" : "custom"}">${cart.builtin ? "出厂" : "自定义"}'),'duplicate 自定义 badge must be removed');
   assert(app.includes('window.arbdesk')||app.includes('cartridgeBridge'),'UI must use window.arbdesk bridge');
   assert(app.includes('pickStrategyFile'),'UI import must use pickStrategyFile');
   assert(app.includes('openStrategiesDir'),'UI must open strategies dir');

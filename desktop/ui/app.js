@@ -109,7 +109,7 @@ const state = {
   depth: null,
   chart: null,
   pnlChart: null,
-  deck: { strategiesDir: "", totalAllocationUsd: 0, cartridges: [], source: "fallback" },
+  deck: { strategiesDir: "", totalAllocationUsd: 0, cartridges: [], allocator: null, source: "fallback" },
   selectedCartridgeId: null,
   deskSignalId: null,
   inspectorDrafts: {},
@@ -466,6 +466,7 @@ function emptyRuntime() {
     openPositionsCount: 0, fills: 0, lastEvalAt: null,
     protection: { nativeSlActive: false, lastReconcileAt: null, repairedCount: 0 },
     signals: {},
+    effectiveAllocationUsd: null, allocationSource: "fixed", riskMultiplier: 1, skippedMinNotional: [],
   };
 }
 
@@ -588,6 +589,27 @@ function runtimeOf(cartridge) {
   return { ...emptyRuntime(), ...(cartridge?.runtime || {}), protection: { ...emptyRuntime().protection, ...(cartridge?.runtime?.protection || {}) } };
 }
 
+function cartridgeBadges(cart) {
+  const kind = cart?.kind || "custom";
+  const kindBadge = `<span class="kind-badge ${esc(kind)}">${esc(KIND_LABEL[kind] || "自定义")}</span>`;
+  const srcBadge = cart?.builtin
+    ? `<span class="src-badge builtin">出厂</span>`
+    : (kind === "custom" ? "" : `<span class="src-badge custom">导入</span>`);
+  const mjs = cart?.entry ? `<span class="mjs-badge">${esc(cart.entry)}</span>` : "";
+  return `${kindBadge}${srcBadge}${mjs}`;
+}
+
+function allocationModeOf(cart) {
+  return cart?.allocationMode === "percent" ? "percent" : "fixed";
+}
+
+function allocatorOf(payload = state.deck) {
+  return payload?.allocator || state.snap?.allocator || {
+    accountEquityUsd: null, reserveBufferPct: 5, deployableEquityUsd: null,
+    allocatedUsd: null, idleUsd: null, idleCapitalSharing: true, drawdownThrottle: true,
+  };
+}
+
 function synthesizeFallbackDeck() {
   const snap = state.snap || {};
   const v2 = snap.v2 || state.meta?.v2 || {};
@@ -597,6 +619,7 @@ function synthesizeFallbackDeck() {
       strategiesDir: snap.strategiesDir || "",
       totalAllocationUsd: incoming.reduce((sum, row) => sum + (+row.allocationUsd || 0), 0),
       cartridges: incoming,
+      allocator: snap.allocator || state.meta?.allocator || null,
       source: "state",
     };
   }
@@ -641,6 +664,7 @@ function synthesizeFallbackDeck() {
     strategiesDir: "",
     totalAllocationUsd: cartridges.filter((row) => row.enabled).reduce((sum, row) => sum + (+row.allocationUsd || 0), 0),
     cartridges,
+    allocator: state.snap?.allocator || null,
     source: "fallback",
   };
 }
@@ -665,6 +689,7 @@ function applyDeckPayload(payload, source) {
     strategiesDir: payload?.strategiesDir || "",
       totalAllocationUsd: payload?.totalAllocationUsd ?? cartridges.filter((row) => row.enabled).reduce((sum, row) => sum + (+row.allocationUsd || 0), 0),
     cartridges,
+    allocator: payload?.allocator || state.snap?.allocator || null,
     source,
   };
   if (!state.selectedCartridgeId || !cartridges.some((row) => row.id === state.selectedCartridgeId)) {
@@ -702,7 +727,7 @@ function renderDeskCartridgePanel() {
       <span class="pill-name">${esc(row.name || row.id)}</span>
       <span class="pill-meta">
         <span class="badge ${mode}">${mode === "live" ? "LIVE" : "PAPER"}</span>
-        <span>${usdt(row.allocationUsd)}</span>
+        <span>${usdt(runtime.effectiveAllocationUsd ?? row.allocationUsd)}</span>
         <span class="${pnlClass(runtime.netPnlUsd)}">${runtime.netPnlUsd == null ? "—" : usdt(runtime.netPnlUsd, 2)}</span>
       </span>
     </button>`;
@@ -732,9 +757,7 @@ function cartridgeCardMarkup(cart) {
         <div class="cart-name">${esc(cart.name || cart.id)}</div>
         <div class="cart-meta">
           <span class="cart-id">${esc(cart.id)} · v${esc(cart.version || "—")}</span>
-          <span class="kind-badge ${esc(cart.kind || "custom")}">${esc(KIND_LABEL[cart.kind] || "自定义")}</span>
-          <span class="src-badge ${cart.builtin ? "builtin" : "custom"}">${cart.builtin ? "出厂" : "自定义"}</span>
-          ${cart.entry ? `<span class="mjs-badge">.mjs</span>` : ""}
+          ${cartridgeBadges(cart)}
         </div>
       </div>
       <div class="cart-controls">
@@ -745,7 +768,13 @@ function cartridgeCardMarkup(cart) {
         </div>
       </div>
     </div>
-    <div class="cart-alloc"><span>分仓配额</span><b>${usdt(cart.allocationUsd)}</b></div>
+    <div class="cart-alloc"><span>有效配额</span><b>${usdt(runtime.effectiveAllocationUsd ?? cart.allocationUsd)}</b></div>
+    <div class="cart-alloc-meta">
+      <span>${allocationModeOf(cart) === "percent" ? `按净值 ${num(cart.allocationPct ?? 0, 1)}%` : `固定 ${usdt(cart.allocationUsd)}`}</span>
+      <span>来源 <b>${esc(runtime.allocationSource || allocationModeOf(cart))}</b></span>
+      ${Number(runtime.riskMultiplier) < 0.999 ? `<span class="throttle-chip">降仓 ${num(runtime.riskMultiplier, 2)}x</span>` : ""}
+      ${(runtime.skippedMinNotional || []).length ? `<span class="skip-chip">最小名义跳过 ${runtime.skippedMinNotional.length}</span>` : ""}
+    </div>
     <div class="runtime-strip">
       <div class="metric"><span>权益 (USDT)</span><b>${runtime.equityUsd == null ? "—" : num(runtime.equityUsd, 2)}</b></div>
       <div class="metric"><span>净盈亏 (USDT)</span><b class="${pnlClass(runtime.netPnlUsd)}">${runtime.netPnlUsd == null ? "—" : num(runtime.netPnlUsd, 2)}</b></div>
@@ -765,6 +794,8 @@ function cartridgeCardMarkup(cart) {
 function draftFor(cart) {
   return state.inspectorDrafts[cart.id] || {
     allocationUsd: cart.allocationUsd,
+    allocationMode: allocationModeOf(cart),
+    allocationPct: cart.allocationPct ?? 0,
     risk: { ...(cart.risk || {}) },
     params: { ...(cart.params || {}) },
     name: cart.name,
@@ -816,18 +847,29 @@ function renderInspector() {
   root.innerHTML = `
     <div class="inspector-head-meta">
       <span class="cart-id">${esc(cart.id)}</span>
-      <span class="kind-badge ${esc(cart.kind || "custom")}">${esc(KIND_LABEL[cart.kind] || "自定义")}</span>
-      <span class="src-badge ${cart.builtin ? "builtin" : "custom"}">${cart.builtin ? "出厂" : "自定义"}</span>
-      ${cart.entry ? `<span class="mjs-badge">${esc(cart.entry)}</span>` : ""}
+      ${cartridgeBadges(cart)}
     </div>
     <section class="inspector-section">
       <h3>分仓与风控</h3>
       <div class="inspector-grid">
-        <label>分仓配额 (USDT)<input id="insp-alloc" type="number" step="any" value="${draft.allocationUsd ?? ""}" /></label>
+        <div class="param-row">分仓模式
+          <div class="alloc-mode">
+            <button class="mode-opt ${allocationModeOf(draft) === "fixed" ? "on" : ""}" data-insp-alloc-mode="fixed" type="button">固定 $</button>
+            <button class="mode-opt ${allocationModeOf(draft) === "percent" ? "on" : ""}" data-insp-alloc-mode="percent" type="button">按净值 %</button>
+          </div>
+        </div>
+        <label>有效配额 (USDT)<input id="insp-effective" type="text" value="${runtimeOf(cart).effectiveAllocationUsd == null ? "—" : num(runtimeOf(cart).effectiveAllocationUsd, 2)}" readonly /></label>
+        <label>固定配额 (USDT)<input id="insp-alloc" type="number" step="any" value="${draft.allocationUsd ?? ""}" ${allocationModeOf(draft) === "percent" ? "disabled" : ""} /></label>
+        <label>净值占比 (%)<input id="insp-alloc-pct" type="number" min="0" max="100" step="0.1" value="${draft.allocationPct ?? 0}" ${allocationModeOf(draft) === "fixed" ? "disabled" : ""} /></label>
         <label>最大杠杆<input id="insp-lev" type="number" step="0.1" value="${risk.maxLeverage ?? ""}" /></label>
         <label>止损 (%)<input id="insp-sl" type="number" step="0.1" value="${risk.stopLossPct ?? ""}" /></label>
         <label>最大回撤 (%)<input id="insp-dd" type="number" step="0.1" value="${risk.maxDrawdownPct ?? ""}" /></label>
         <label class="check"><input id="insp-native-sl" type="checkbox" ${risk.nativeStopLoss ? "checked" : ""} />原生止损</label>
+      </div>
+      <div class="cart-alloc-meta">
+        <span>来源 <b>${esc(runtimeOf(cart).allocationSource || allocationModeOf(cart))}</b></span>
+        ${Number(runtimeOf(cart).riskMultiplier) < 0.999 ? `<span class="throttle-chip">降仓 ${num(runtimeOf(cart).riskMultiplier, 2)}x</span>` : ""}
+        ${(runtimeOf(cart).skippedMinNotional || []).map((row) => `<span class="skip-chip">${esc(row.symbol)} ${num(row.targetUsd, 2)} < ${num(row.minNotionalUsd, 2)}</span>`).join("")}
       </div>
     </section>
     <section class="inspector-section">
@@ -841,6 +883,15 @@ function renderInspector() {
   `;
 }
 
+function renderAllocatorStrip() {
+  const alloc = allocatorOf();
+  if ($("alloc-equity")) $("alloc-equity").textContent = alloc.accountEquityUsd == null ? "—" : usdt(alloc.accountEquityUsd, 2);
+  if ($("alloc-reserve")) $("alloc-reserve").textContent = `${num(alloc.reserveBufferPct ?? 5, 1)}%`;
+  if ($("alloc-deployable")) $("alloc-deployable").textContent = alloc.deployableEquityUsd == null ? "—" : usdt(alloc.deployableEquityUsd, 2);
+  $("alloc-share")?.classList.toggle("on", alloc.idleCapitalSharing !== false);
+  $("alloc-throttle")?.classList.toggle("on", alloc.drawdownThrottle !== false);
+}
+
 function renderStrategyDeck() {
   const rows = loadedCartridges();
   const enabled = rows.filter((row) => row.enabled);
@@ -849,12 +900,13 @@ function renderStrategyDeck() {
   const pnl = rows.reduce((sum, row) => sum + (+runtimeOf(row).netPnlUsd || 0), 0);
   if ($("deck-kpi-count")) $("deck-kpi-count").textContent = String(rows.length);
   if ($("deck-kpi-running")) $("deck-kpi-running").textContent = `${enabled.length} · 实盘 ${liveN} / 模拟 ${paperN}`;
-  if ($("deck-kpi-alloc")) $("deck-kpi-alloc").textContent = usdt(state.deck.totalAllocationUsd);
+  if ($("deck-kpi-alloc")) $("deck-kpi-alloc").textContent = usdt(allocatorOf().allocatedUsd ?? state.deck.totalAllocationUsd);
   if ($("deck-kpi-pnl")) {
     $("deck-kpi-pnl").textContent = usdt(pnl, 2);
     $("deck-kpi-pnl").className = `mono ${pnlClass(pnl)}`;
   }
   if ($("deck-dir-line")) $("deck-dir-line").textContent = state.deck.strategiesDir || "strategies";
+  renderAllocatorStrip();
   if ($("deck-list")) $("deck-list").innerHTML = rows.map(cartridgeCardMarkup).join("") || `<div class="empty">暂无磁带</div>`;
   renderInspector();
 }
@@ -871,6 +923,8 @@ function readInspectorDraft(cart) {
   return {
     name: cart.name,
     allocationUsd: $("insp-alloc") ? +$("insp-alloc").value : cart.allocationUsd,
+    allocationMode: state.inspectorDrafts[cart.id]?.allocationMode || allocationModeOf(cart),
+    allocationPct: $("insp-alloc-pct") ? +$("insp-alloc-pct").value : (cart.allocationPct ?? 0),
     risk: {
       maxLeverage: $("insp-lev") ? +$("insp-lev").value : cart.risk?.maxLeverage,
       stopLossPct: $("insp-sl") ? +$("insp-sl").value : cart.risk?.stopLossPct,
@@ -897,7 +951,11 @@ async function saveSelectedCartridge() {
   const cart = selectedCartridge();
   if (!cart) return;
   const draft = readInspectorDraft(cart);
-  await updateCartridge(cart.id, draft);
+  await updateCartridge(cart.id, {
+    ...draft,
+    allocationMode: draft.allocationMode || allocationModeOf(cart),
+    allocationPct: draft.allocationPct ?? 0,
+  });
   delete state.inspectorDrafts[cart.id];
   toast("已保存并热生效");
 }
@@ -1592,6 +1650,34 @@ $("deck-inspector")?.addEventListener("focusout", () => {
 });
 $("deck-inspector")?.addEventListener("input", rememberInspectorDraft);
 $("deck-inspector")?.addEventListener("change", rememberInspectorDraft);
+$("deck-inspector")?.addEventListener("click", (ev) => {
+  const mode = ev.target.closest("[data-insp-alloc-mode]")?.dataset.inspAllocMode;
+  if (!mode) return;
+  const cart = selectedCartridge();
+  if (!cart) return;
+  rememberInspectorDraft();
+  const draft = draftFor(cart);
+  state.inspectorDrafts[cart.id] = { ...draft, allocationMode: mode };
+  state.inspectorFocus = false;
+  renderInspector();
+});
+async function patchAllocator(patch) {
+  const data = await api("/api/strategies/allocator", { method: "POST", body: patch });
+  if (data?.allocator) {
+    state.deck.allocator = data.allocator;
+    if (state.snap) state.snap.allocator = data.allocator;
+  }
+  await refreshStrategies();
+  renderStrategyDeck();
+}
+$("alloc-share")?.addEventListener("click", async () => {
+  try { await patchAllocator({ idleCapitalSharing: allocatorOf().idleCapitalSharing === false }); }
+  catch (e) { toast(e.message); }
+});
+$("alloc-throttle")?.addEventListener("click", async () => {
+  try { await patchAllocator({ drawdownThrottle: allocatorOf().drawdownThrottle === false }); }
+  catch (e) { toast(e.message); }
+});
 $("cfg-strategies").addEventListener("click", (ev) => {
   const btn = ev.target.closest("[data-strategy]");
   if (!btn) return;
