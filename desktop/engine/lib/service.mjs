@@ -19,6 +19,7 @@ import {ensureDataDir,ensureStrategiesDir,resolveDataDir} from './paths.mjs';
 import {V2PaperRuntime} from './v2-paper-runtime.mjs';
 import {CartridgeManager} from './cartridges.mjs';
 import {CartridgeRuntime,v2ParamsFromCartridges} from './cartridge-runtime.mjs';
+import {computeAccountEquity} from './allocator.mjs';
 import {LiveProtectionSession,localPositionsFromLedger} from './live-protection.mjs';
 import {OkxLiveClient} from './okx-live-client.mjs';
 
@@ -124,12 +125,59 @@ export class Desk {
     if(this.cartridges)return this.cartridges.list().map((cart)=>({...cart,runtime:null}));
     return [];
   }
+  cartridgeEquityUsd(){
+    let sum=0;
+    for(const book of this.cartridgeRuntime?.books?.values?.()||[]){
+      sum+=Number(book?.equityUsd||0);
+    }
+    return sum;
+  }
+  liveCartridgeGrossUsd(){
+    let sum=0;
+    for(const book of this.cartridgeRuntime?.books?.values?.()||[]){
+      sum+=Number(book?.grossUsd||0);
+    }
+    return sum;
+  }
+  accountEquityUsd(){
+    const snap=this.engine?.snapshot?.()||{};
+    const v2=this.v2Status();
+    const paperEquity=Number(v2?.blended?.equity??v2?.capital);
+    return computeAccountEquity({
+      mode:this.engine?.c?.mode||'paper',
+      wallets:snap.wallets||[],
+      quote:this.engine?.c?.quote||'USDT',
+      totalExposureUsd:Number(snap.risk?.totalExposureUsd||0),
+      liveGrossUsd:this.liveCartridgeGrossUsd(),
+      paperEquityUsd:Number.isFinite(paperEquity)?paperEquity:null,
+      cartridgeEquityUsd:this.cartridgeEquityUsd(),
+      fallbackUsd:this.cartridges?.totalAllocationUsd?.({enabledOnly:true})||0,
+    });
+  }
+  allocatorSummary(){
+    if(this.cartridgeRuntime)return this.cartridgeRuntime.allocatorSummary();
+    const settings=this.cartridges?.allocatorSettings?.()||{reserveBufferPct:5,idleCapitalSharing:true,drawdownThrottle:true};
+    const accountEquityUsd=this.accountEquityUsd();
+    const reserveBufferUsd=accountEquityUsd*(Number(settings.reserveBufferPct)||0)/100;
+    const deployableEquityUsd=Math.max(0,accountEquityUsd-reserveBufferUsd);
+    return {
+      accountEquityUsd,
+      reserveBufferUsd,
+      deployableEquityUsd,
+      allocatedUsd:0,
+      idleUsd:deployableEquityUsd,
+      reserveBufferPct:settings.reserveBufferPct,
+      idleCapitalSharing:settings.idleCapitalSharing,
+      drawdownThrottle:settings.drawdownThrottle,
+    };
+  }
   strategiesPayload(){
     const dataDir=ensureDataDir(resolveDataDir());
     const cartridges=this.cartridgePayload();
     return {
       strategiesDir:this.cartridges?.dir||ensureStrategiesDir(dataDir),
       totalAllocationUsd:cartridges.filter((c)=>c.enabled).reduce((n,c)=>n+Number(c.allocationUsd||0),0),
+      allocator:this.allocatorSummary(),
       cartridges,
     };
   }
@@ -185,6 +233,8 @@ export class Desk {
         getV1Positions:()=>this.engine?.db?.positions(this.engine.scope)||[],
         getEngineMode:()=>this.engine?.c?.mode||'paper',
         getLiveClient:()=>this.liveOkxClient(),
+        getAccountEquity:()=>this.accountEquityUsd(),
+        getAllocatorSettings:()=>this.cartridges?.allocatorSettings?.(),
       });
       await this.cartridgeRuntime.start();
     }
@@ -201,6 +251,7 @@ export class Desk {
     const v2=this.v2Status();
     snap.v2=v2;
     snap.cartridges=this.cartridgePayload();
+    snap.allocator=this.allocatorSummary();
     if(this.engine?.c?.mode==='paper'&&v2?.ready&&v2.blended){
       snap.risk={
         ...snap.risk,
@@ -256,7 +307,8 @@ export class Desk {
       lastLive,liveOpen:this.db.positions('live').length,livePending:this.db.pending('live').length,
       desktop:desktopStatus(this.db,{telemetry:this.pusher.state,hasTelemetryToken:!!this.telemetryToken}),
       v2:this.v2Status(),
-      cartridges:this.cartridgePayload()};
+      cartridges:this.cartridgePayload(),
+      allocator:this.allocatorSummary()};
   }
   desktopInfo(){
     return desktopStatus(this.db,{telemetry:this.pusher.state,hasTelemetryToken:!!this.telemetryToken});
@@ -333,6 +385,10 @@ export class Desk {
       const saved=this.cartridges.reset(d.id);
       this.hotApplyCartridge(saved);
       return {ok:true,cartridge:saved};
+    }else if(path==='/api/strategies/allocator'){
+      const saved=this.cartridges.updateAllocatorSettings(d||{});
+      if(this.cartridgeRuntime)this.cartridgeRuntime.lastAllocator=null;
+      return {ok:true,allocator:this.allocatorSummary(),settings:saved};
     }else throw problem('请求不存在');
     return {ok:true};
   }

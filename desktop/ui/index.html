@@ -245,6 +245,28 @@
                 <input id="strategy-file-input" type="file" accept=".json,.mjs" hidden />
               </div>
             </div>
+            <div class="allocator-strip" id="allocator-strip">
+              <div class="allocator-metric">
+                <span>账户总净值</span>
+                <b class="mono" id="alloc-equity">—</b>
+              </div>
+              <div class="allocator-metric">
+                <span>安全缓冲</span>
+                <b class="mono" id="alloc-reserve">5%</b>
+              </div>
+              <div class="allocator-metric">
+                <span>可分配资金</span>
+                <b class="mono" id="alloc-deployable">—</b>
+              </div>
+              <label class="allocator-toggle">
+                <span>闲置资金自动调度</span>
+                <button class="toggle" id="alloc-share" type="button" aria-label="闲置资金自动调度"><i></i></button>
+              </label>
+              <label class="allocator-toggle">
+                <span>回撤自动降仓</span>
+                <button class="toggle" id="alloc-throttle" type="button" aria-label="回撤自动降仓"><i></i></button>
+              </label>
+            </div>
             <div class="deck-layout">
               <div class="panel deck-list-panel">
                 <div class="panel-head">

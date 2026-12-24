@@ -13,11 +13,19 @@ import {basename, dirname, isAbsolute, join, relative, resolve, sep} from 'node:
 import {pathToFileURL} from 'node:url';
 import {problem} from './exchange.mjs';
 import {ensureStrategiesDir, strategiesDir} from './paths.mjs';
+import {
+  ALLOCATION_MODES,
+  DEFAULT_ALLOCATOR_SETTINGS,
+  mergeAllocatorSettings,
+  validateAllocatorSettings,
+} from './allocator.mjs';
 
 export const CARTRIDGE_SCHEMA_VERSION = 1;
 export const CARTRIDGE_KINDS = Object.freeze(['funding-arb', 'stat-arb', 'trend-1d', 'custom']);
 export const CARTRIDGE_MODES = Object.freeze(['paper', 'live']);
 export const BUILTIN_IDS = Object.freeze(['v1-funding-arb', 'v2-stat-arb-6pair', 'v2-trend-1d']);
+export const ALLOCATOR_FILENAME = '.allocator.json';
+export {ALLOCATION_MODES, DEFAULT_ALLOCATOR_SETTINGS};
 
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/;
 const SCRIPT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}\.mjs$/;
@@ -208,6 +216,11 @@ export function validateCartridge(input, {partial = false} = {}) {
     if (!CARTRIDGE_MODES.includes(src.mode)) fail('mode 必须是 paper 或 live');
   }
   if (!partial || src.allocationUsd != null) src.allocationUsd = num(src.allocationUsd ?? 0, 'allocationUsd', {min: 0, max: 1e9});
+  if (!partial || src.allocationMode != null) {
+    src.allocationMode = String(src.allocationMode || 'fixed');
+    if (!ALLOCATION_MODES.includes(src.allocationMode)) fail('allocationMode 必须是 fixed 或 percent');
+  }
+  if (!partial || src.allocationPct != null) src.allocationPct = num(src.allocationPct ?? 0, 'allocationPct', {min: 0, max: 100});
   if (!partial || src.risk != null) src.risk = validateRisk(src.risk || {});
   if (!partial || src.paramSchema != null) src.paramSchema = validateParamSchema(src.paramSchema);
   if (!partial || src.params != null) src.params = validateParams(src.params || {}, src.paramSchema || []);
@@ -311,7 +324,39 @@ export class CartridgeManager {
     this.liveMode = !!liveMode;
     this.onChange = onChange;
     this.moduleCache = new Map();
+    this.allocator = {...DEFAULT_ALLOCATOR_SETTINGS};
     this.seed(this.liveMode);
+    this.loadAllocatorSettings();
+  }
+
+  allocatorPath() {
+    return join(this.strategiesDir(), ALLOCATOR_FILENAME);
+  }
+
+  loadAllocatorSettings() {
+    const file = this.allocatorPath();
+    if (!existsSync(file)) {
+      this.allocator = {...DEFAULT_ALLOCATOR_SETTINGS};
+      return this.allocator;
+    }
+    try {
+      this.allocator = validateAllocatorSettings(JSON.parse(readFileSync(file, 'utf8')));
+    } catch {
+      this.allocator = {...DEFAULT_ALLOCATOR_SETTINGS};
+    }
+    return this.allocator;
+  }
+
+  allocatorSettings() {
+    return {...(this.allocator || DEFAULT_ALLOCATOR_SETTINGS)};
+  }
+
+  updateAllocatorSettings(patch = {}) {
+    const saved = mergeAllocatorSettings(this.allocatorSettings(), patch);
+    atomicWriteJson(this.allocatorPath(), saved);
+    this.allocator = saved;
+    this.emit(null, 'allocator');
+    return saved;
   }
 
   strategiesDir() {
@@ -382,6 +427,8 @@ export class CartridgeManager {
     if (src.enabled != null) next.enabled = !!src.enabled;
     if (src.mode != null) next.mode = src.mode;
     if (src.allocationUsd != null) next.allocationUsd = src.allocationUsd;
+    if (src.allocationMode != null) next.allocationMode = src.allocationMode;
+    if (src.allocationPct != null) next.allocationPct = src.allocationPct;
     if (src.risk != null) next.risk = {...current.risk, ...src.risk};
     if (src.params != null) next.params = {...current.params, ...src.params};
     if (src.description != null) next.description = src.description;
@@ -508,6 +555,7 @@ export class CartridgeManager {
     return {
       strategiesDir: this.dir,
       totalAllocationUsd: this.totalAllocationUsd({enabledOnly: true}),
+      allocator: this.allocatorSettings(),
       cartridges,
     };
   }

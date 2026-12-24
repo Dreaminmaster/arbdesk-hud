@@ -16,6 +16,7 @@ function tmpDir() {
 test('custom evaluate(ctx) runs, risk caps apply, and strategyId books stay isolated', async () => {
   const dataDir = tmpDir();
   const mgr = new CartridgeManager({dataDir});
+  for (const id of ['v1-funding-arb', 'v2-stat-arb-6pair', 'v2-trend-1d']) mgr.update(id, {enabled: false});
   const scriptA = `
     export async function evaluate(ctx) {
       if (!ctx.cartridge || ctx.equityUsd == null) throw new Error('missing ctx');
@@ -67,6 +68,8 @@ test('custom evaluate(ctx) runs, risk caps apply, and strategyId books stay isol
     intervalMs: 60_000,
     getMarket: () => ({quotes, specs, bars4h: {}, bars1d: {}}),
     getEngineMode: () => 'paper',
+    getAccountEquity: () => 200,
+    getAllocatorSettings: () => ({reserveBufferPct: 0, idleCapitalSharing: false, drawdownThrottle: true}),
   });
   try {
     await runtime.evaluateAll();

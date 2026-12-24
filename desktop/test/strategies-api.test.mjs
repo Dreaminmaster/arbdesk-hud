@@ -71,6 +71,8 @@ test('HTTP /api/strategies routes cover list update import export clone delete r
     assert.equal(listed.data.strategiesDir, join(dataDir, 'strategies'));
     assert.ok(listed.data.totalAllocationUsd > 0);
     assert.equal(listed.data.cartridges.length, 3);
+    assert.ok(listed.data.allocator);
+    assert.equal(listed.data.allocator.reserveBufferPct, 5);
     assert.equal(existsSync(join(dataDir, 'strategies', 'v1-funding-arb.json')), true);
 
     const updated = await api(origin, token, '/api/strategies/update', {

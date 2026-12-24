@@ -2,7 +2,7 @@
 
 本文是 `Dreaminmaster/arbdesk-hud` 的唯一入口文档。新工程师或 AI 助手只读本文件，即可理解产品目标、核对当前进度、定位代码、跑通测试，并按优先级把剩余工作做完。
 
-核对基线：`main` @ `0e0c1b76`（PR #16），进度快照日期 **2026-12-25**。路径、HTTP 接口、IPC 通道、测试命令均按当前仓库源码核对。
+核对基线：`main` @ `743c0fb7`（PR #17）之后的 Smart Capital Allocator 工作分支，进度快照日期 **2026-12-25**。路径、HTTP 接口、IPC 通道、测试命令均按当前仓库源码核对。
 
 ---
 
@@ -26,7 +26,8 @@ ArbDesk 是面向真实资金的本地加密交易工作台。盈利优先，用
 
 - 每张磁带是标准化 JSON，落在本机 `<dataDir>/strategies/<id>.json`。
 - 可选自定义插件：同目录相对路径 `./xxx.mjs`，必须 `export async function evaluate(ctx)`。
-- 用户可独立切换、启停、调参、按 `strategyId` 分仓（`allocationUsd`）并独立核算权益/成交。
+- 用户可独立切换、启停、调参、按 `strategyId` 分仓（固定 `allocationUsd` 或按净值 `allocationPct`）并独立核算权益/成交。
+- Smart Capital Allocator 按账户净值、安全缓冲、闲置资金调度和回撤降仓计算每张磁带的 `effectiveAllocationUsd`。
 - 出厂三张磁带首次启动自动写入；已存在的用户文件不会被覆盖。
 
 ### 1.3 断网 / 合盖 / 关机风控生存预案
@@ -69,13 +70,14 @@ ArbDesk 是面向真实资金的本地加密交易工作台。盈利优先，用
 | 纯 Node.js v2 盈利引擎接入桌面 | 已完成 | PR #13 `46139685`；`desktop/engine/lib/v2-*.mjs` |
 | 策略磁带后端 + OKX 原生止损/对账 | 已完成 | PR #15 `2a00a617` |
 | 策略磁带机 UI + 受控 Electron IPC | 已完成 | PR #16 `0e0c1b76` |
+| Smart Capital Allocator（按净值分仓 / 闲置调度 / 回撤降仓 / 最小名义保护） | 进行中 | 本分支已实现：`desktop/engine/lib/allocator.mjs`；`desktop/test/allocator.test.mjs` |
 | v2 策略 5 天真实行情模拟盘 | 进行中 | 见 2.3；目标验收 **2026-12-28 晚（AEDT）** |
 | P0 实盘资金切换 | 待推进 | 等模拟盘验收或负责人决定小资金提前试跑 |
 | P1 Windows 实机人工验收 | 待推进 | CI 已打包并冒烟，缺真实 Windows 桌面点击验收 |
 | P1 24/7 云端执行器 | 待决策 | 关机保护已有；关机期间持续交易尚未做 |
 | P2 UI/策略生态打磨 | 待推进 | 见 2.4 |
 
-### 2.2 已完成并合并到 `main`（PR #9 ~ PR #16）
+### 2.2 已完成并合并到 `main`（PR #9 ~ PR #17）与当前 Allocator 工作
 
 Release [`desktop-latest`](https://github.com/Dreaminmaster/arbdesk-hud/releases/tag/desktop-latest) 已发布双端包：
 
@@ -133,6 +135,20 @@ Release [`desktop-latest`](https://github.com/Dreaminmaster/arbdesk-hud/releases
   - `openStrategiesDir`
   - `pickStrategyFile`
   - `exportStrategyFile`
+
+#### Smart Capital Allocator
+
+实现：`desktop/engine/lib/allocator.mjs`，由 `cartridge-runtime.mjs` 在每轮评估前计算组合配额。
+
+- 旧磁带缺省 `allocationMode` 时按 `"fixed"` 加载，`schemaVersion` 仍为 `1`
+- `allocationMode: "percent"` 时用 `allocationPct`（0–100）乘以可分配净值
+- 默认保留 `reserveBufferPct=5` 作为手续费与维持保证金缓冲
+- 固定金额 + 百分比合计超过可分配净值时按比例归一，避免超额占用保证金
+- `idleCapitalSharing` 默认开启：无持仓且无目标信号的启用磁带，其未用预算可借给有信号的磁带，仍受借款磁带自己的 `maxLeverage` / `stopLossPct` / `maxDrawdownPct` 约束
+- `drawdownThrottle` 默认开启：回撤达到 `maxDrawdownPct` 的 50% 后，风险乘数从 `1.0x` 平滑降到 `0.5x`；触及 100% 时目标仓位归零
+- 账户净值：`live` 用 OKX 统一账户可用 USDT + 实盘敞口；`paper`/`demo` 用模拟盘权益
+- 最小名义保护：目标名义落在最小合约名义的 50%–100% 且加到 1 张最小合约仍不超过风险上限时向上取整；否则写入 `runtime.skippedMinNotional`
+- 组合设置落盘 `<dataDir>/strategies/.allocator.json`，可用 `POST /api/strategies/allocator` 热更新
 
 更早的基础能力（PR #1 ~ #8）包括：Vercel HUD、Blob 并发修复、macOS DMG、热替换引擎目录。PR #11 关闭未合并；Release 仓库查找修复以 PR #12 合并。
 
@@ -194,7 +210,7 @@ Release [`desktop-latest`](https://github.com/Dreaminmaster/arbdesk-hud/releases
 
 #### P2 — UI/体验细节与策略生态
 
-例如：清理自定义磁带上的重复标签、增加官方示例磁带模板、多交易所适配器、自动更新提示。不阻塞 P0/P1。
+例如：增加官方示例磁带模板、多交易所适配器、自动更新提示。自定义磁带上的重复「自定义」标签已在 Smart Allocator UI 中去掉。不阻塞 P0/P1。
 
 **Done Definition：** 每项单独开 PR，有对应测试或手工验收记录，不回归 `cd desktop && npm test`。
 
@@ -273,8 +289,9 @@ arbdesk-hud/
     │   └── lib/
     │       ├── service.mjs            # HTTP 路由、会话、磁带与 v2 装配
     │       ├── engine.mjs             # v1 引擎循环、recover、kill switch
-    │       ├── cartridges.mjs         # 磁带校验、出厂种子、导入导出
-    │       ├── cartridge-runtime.mjs  # 分仓账本、evaluate、live/paper 成交
+    │       ├── cartridges.mjs         # 磁带校验、出厂种子、导入导出、Allocator 设置
+    │       ├── allocator.mjs          # 净值分仓、闲置调度、回撤降仓
+    │       ├── cartridge-runtime.mjs  # 分仓账本、evaluate、live/paper 成交、最小名义保护
     │       ├── v2-strategies.mjs      # Sleeve C / B 数学
     │       ├── v2-paper-engine.mjs    # 零密钥 OKX 公开行情模拟
     │       ├── v2-paper-runtime.mjs   # 模拟盘循环与 HUD 状态
@@ -289,6 +306,7 @@ arbdesk-hud/
     ├── test/                          # node:test
     │   ├── cartridges.test.mjs
     │   ├── cartridge-runtime.test.mjs
+    │   ├── allocator.test.mjs
     │   ├── strategies-api.test.mjs
     │   ├── live-protection.test.mjs
     │   └── strategy-deck.test.mjs
@@ -339,6 +357,7 @@ Electron main.mjs
 | `logs/engine.log` | 引擎日志 |
 | `strategies/*.json` | 策略磁带 |
 | `strategies/*.mjs` | 自定义插件 |
+| `strategies/.allocator.json` | 组合级 Smart Allocator 设置 |
 | `strategies/.runtime/<id>.json` | 按 `strategyId` 隔离的分仓账本 |
 | `v2-paper/paper-state.json` | v2 模拟盘内部状态 |
 | `v2-paper/paper-status.json` | v2 HUD 状态（含半价差、z-score） |
@@ -364,13 +383,23 @@ Electron main.mjs
 | `description` | 最长 500 |
 | `enabled` | 布尔，默认 true |
 | `mode` | `paper` \| `live` |
-| `allocationUsd` | 该磁带独立分仓额度，`0` ~ `1e9` |
+| `allocationUsd` | 固定分仓额度，`0` ~ `1e9`；`allocationMode` 缺省或为 `fixed` 时使用 |
+| `allocationMode` | `fixed` \| `percent`，缺省 `fixed`（兼容旧 JSON） |
+| `allocationPct` | `0` ~ `100`；仅当 `allocationMode === "percent"` 时按可分配净值计算 |
 | `risk.maxLeverage` | `0.01` ~ `20`，默认 `1` |
 | `risk.stopLossPct` | `0.01` ~ `90` |
 | `risk.maxDrawdownPct` | `0.1` ~ `100` |
 | `risk.nativeStopLoss` | 默认 `true`（`!== false` 即开启） |
 | `params` | 对象；按 `paramSchema` 校验 |
 | `paramSchema[]` | `key` / `label` / `type`（`number` \| `integer` \| `boolean` \| `select`），可选 `min` `max` `step` `options` |
+
+组合级 Allocator 设置（`<dataDir>/strategies/.allocator.json`，缺省如下）：
+
+| 字段 | 默认 | 规则 |
+| --- | --- | --- |
+| `reserveBufferPct` | `5` | `0` ~ `50`，始终从账户总净值预留 |
+| `idleCapitalSharing` | `true` | 有信号磁带可借用闲置磁带未用预算 |
+| `drawdownThrottle` | `true` | 回撤超过 `maxDrawdownPct` 一半后平滑降仓 |
 
 出厂默认参数：
 
@@ -410,14 +439,16 @@ export async function evaluate(ctx) {
 
 | 字段 | 含义 |
 | --- | --- |
-| `cartridge` | 当前磁带对象（含 `params` / `risk` / `allocationUsd`） |
+| `cartridge` | 当前磁带对象（含 `params` / `risk` / `allocationUsd` / `allocationMode` / `allocationPct`；运行时会附带上一轮 `effectiveAllocationUsd`） |
 | `nowMs` | 当前毫秒时间戳 |
 | `quotes` | 行情，键为 instId |
 | `bars4h` / `bars1d` | K 线 |
 | `positions` | 该磁带自己的持仓，带 `strategyId` |
 | `equityUsd` | 该磁带独立权益 |
 
-返回值必须是数组。运行时再套 `applyRiskCaps`：触及 `maxDrawdownPct` 则目标仓位归零；名义价值超过 `allocationUsd * maxLeverage` 则按比例缩小。
+返回值必须是数组。运行时先由 Allocator 算出 `effectiveAllocationUsd` 与 `riskMultiplier`，再套 `applyRiskCaps`：触及 `maxDrawdownPct` 或风险乘数为 0 则目标仓位归零；名义价值超过 `effectiveAllocationUsd * maxLeverage` 则按比例缩小。随后做最小名义保护，必要时写入 `runtime.skippedMinNotional`。
+
+每张磁带 `runtime` 额外暴露：`effectiveAllocationUsd`、`allocationSource`（`fixed` \| `percent` \| `shared`）、`riskMultiplier`、`skippedMinNotional`。
 
 成交规则摘要：
 
@@ -438,15 +469,18 @@ export async function evaluate(ctx) {
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `GET` | `/api/strategies` | `{ strategiesDir, totalAllocationUsd, cartridges }`，cartridge 含 `runtime` |
+| `GET` | `/api/strategies` | `{ strategiesDir, totalAllocationUsd, allocator, cartridges }`，cartridge 含 `runtime` |
 | `GET` | `/api/strategies/export?id=` | 导出包 `{ schemaVersion, exportedAt, cartridge, script }` |
-| `POST` | `/api/strategies/update` | `{ id, enabled?, mode?, allocationUsd?, risk?, params?, name?, description? }`，热生效 |
+| `POST` | `/api/strategies/update` | `{ id, enabled?, mode?, allocationUsd?, allocationMode?, allocationPct?, risk?, params?, name?, description? }`，热生效 |
+| `POST` | `/api/strategies/allocator` | `{ reserveBufferPct?, idleCapitalSharing?, drawdownThrottle? }`，热生效并写入 `.allocator.json` |
 | `POST` | `/api/strategies/import` | `{ filename, content, scriptFilename?, scriptContent?, overwrite? }` |
 | `POST` | `/api/strategies/clone` | `{ id, newId, name? }` |
 | `POST` | `/api/strategies/delete` | `{ id }`，内置磁带拒绝 |
 | `POST` | `/api/strategies/reset` | `{ id }`，仅内置磁带 |
-| `GET` | `/api/state` | 引擎快照，**始终**附带 `v2` 与 `cartridges` |
-| `GET` | `/api/meta` | 配置、默认值、桌面状态，以及 `v2`、`cartridges` |
+| `GET` | `/api/state` | 引擎快照，**始终**附带 `v2`、`cartridges` 与 `allocator` |
+| `GET` | `/api/meta` | 配置、默认值、桌面状态，以及 `v2`、`cartridges`、`allocator` |
+
+`allocator` 摘要字段：`accountEquityUsd`、`reserveBufferUsd`、`deployableEquityUsd`、`allocatedUsd`、`idleUsd`、`reserveBufferPct`、`idleCapitalSharing`、`drawdownThrottle`。
 | `POST` | `/api/recover` | 重连行情、核对未结订单与仓位，并做保护单对账 |
 
 #### 其他常用本机接口
@@ -549,7 +583,7 @@ npm start
 
 测试使用临时目录与内存账本，不提交真实密钥，不调用真实交易所私有接口。`live-protection.test.mjs` 使用 mock OKX transport。
 
-无图形界面时，至少保证 `cd desktop && npm test` 通过，再用 `GET /api/state` 确认 `cartridges` 与 `v2`。
+无图形界面时，至少保证 `cd desktop && npm test` 通过，再用 `GET /api/state` 确认 `cartridges`、`allocator` 与 `v2`。
 
 ### 6.3 本地打包
 
@@ -593,8 +627,8 @@ CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist:win
 ### 步骤 1 — 先读什么
 
 1. 本 README 全文，尤其第 1 节红线、第 2 节剩余工作、第 7 节 Done Definition。
-2. `git log --oneline -20` 与 `git status`，确认自己在最新 `main`（基线应为 `0e0c1b76` 或更新）。
-3. `desktop/engine/lib/service.mjs`（路由）、`cartridges.mjs`、`cartridge-runtime.mjs`、`v2-paper-runtime.mjs`、`live-protection.mjs`。
+2. `git log --oneline -20` 与 `git status`，确认自己在最新 `main`（基线应为 `743c0fb7` 或更新）。
+3. `desktop/engine/lib/service.mjs`（路由）、`cartridges.mjs`、`allocator.mjs`、`cartridge-runtime.mjs`、`v2-paper-runtime.mjs`、`live-protection.mjs`。
 4. `desktop/electron/main.mjs` 与 `preload.cjs`。
 5. `.github/workflows/build-mac-dmg.yml`。
 
@@ -661,14 +695,14 @@ cd .. && npm install && npm test
 
 **P2 Done Definition（打磨）**
 
-- [ ] 自定义磁带 UI 无重复标签
+- [x] 自定义磁带 UI 无重复标签
 - [ ] 至少一份官方示例磁带模板可导入
 - [ ] 其他体验项单独 PR，不与 P0 实盘切换混在同一变更
 
 ### 步骤 6 — 改代码时的硬约束
 
 - 桌面改动只放 `desktop/`；HUD 改动留在根目录。
-- 先补/保持测试：磁带看 `desktop/test/cartridges.test.mjs`、`cartridge-runtime.test.mjs`、`strategies-api.test.mjs`；止损看 `live-protection.test.mjs`；IPC 看 `strategy-deck.test.mjs`。
+- 先补/保持测试：磁带看 `desktop/test/cartridges.test.mjs`、`cartridge-runtime.test.mjs`、`allocator.test.mjs`、`strategies-api.test.mjs`；止损看 `live-protection.test.mjs`；IPC 看 `strategy-deck.test.mjs`。
 - 合并进 `main` 且改了 `desktop/**` 后，等待 `Build desktop apps` 成功，并确认 `desktop-latest` 三个产物已更新。
 - 任何实盘操作都在用户机器上完成。文档与 PR 描述里只写步骤，不写密钥。
 
