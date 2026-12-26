@@ -307,7 +307,7 @@ function renderHeader() {
   const running = !!snap?.running;
   const link = snap?.link;
   $("run-line").textContent = !snap?.ready ? "连接中" : link === "down" || link === "recovering" ? "重连中" : (running ? "运行中" : "已暂停");
-  $("btn-run").textContent = running ? "暂停" : "启动";
+  $("btn-run").textContent = running ? "暂停" : "恢复";
   const kpis = deskMetrics?.deskKpis
     ? deskMetrics.deskKpis(snap, meta)
     : {
@@ -324,7 +324,7 @@ function renderHeader() {
   $("kpi-pnl").className = `kpi-value mono ${pnlClass(pnl)}`;
   $("kpi-positions").textContent = String(kpis.positionsCount || 0);
   $("kpi-routes").textContent = String(kpis.routesCount || 0);
-  $("scan-line").textContent = snap ? `扫描 ${snap.scans || 0} · ${snap.elapsed || 0} ms` : "扫描 —";
+  $("scan-line").textContent = snap?.preview ? "合约磁带 · 模拟" : snap ? `扫描 ${snap.scans || 0} · ${snap.elapsed || 0} ms` : "扫描 —";
   $("clock-line").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
 }
 
@@ -784,7 +784,7 @@ function applyDeckPayload(payload, source) {
     source,
   };
   if (!state.selectedCartridgeId || !cartridges.some((row) => row.id === state.selectedCartridgeId)) {
-    state.selectedCartridgeId = cartridges[0]?.id || null;
+    state.selectedCartridgeId = cartridges.find(c=>c.enabled)?.id || cartridges[0]?.id || null;
   }
   if (!state.deskSignalId || !cartridges.some((row) => row.id === state.deskSignalId)) {
     state.deskSignalId = cartridges.find((row) => row.enabled)?.id || cartridges[0]?.id || null;
@@ -820,7 +820,7 @@ function renderRisk(){
   }).join("");
   const summary=cards.map(c=>{
     const r=runtimeOf(c);
-    return `<tr><td>${esc(c.name)}</td><td>${c.enabled?esc(r.status||"等待"):"停用"}</td><td>${num(r.effectiveAllocationUsd||0,2)}</td><td>${num(r.feesUsd||0,5)}</td><td>${num(r.fundingUsd||0,5)}</td><td class="${pnlClass(r.netPnlUsd)}">${num(r.netPnlUsd||0,5)}</td><td>${esc(r.lastError||"—")}</td></tr>`;
+    return `<tr><td>${esc(c.name)}</td><td>${c.enabled?esc(({paper:"模拟中",paused:"暂停",error:"异常",halted:"已停止",idle:"等待"})[r.status]||"等待"):"停用"}</td><td>${num(r.effectiveAllocationUsd||0,2)}</td><td>${num(r.feesUsd||0,5)}</td><td>${num(r.fundingUsd||0,5)}</td><td class="${pnlClass(r.netPnlUsd)}">${num(r.netPnlUsd||0,5)}</td><td>${esc(r.lastError||"—")}</td></tr>`;
   }).join("");
   const trades=rows.map(f=>`<tr><td>${esc(new Date(f.ts).toLocaleString())}</td><td>${esc(f.id)}</td><td>${esc(f.symbol)}</td><td>${num(f.qty,4)}</td><td>${num(f.px,4)}</td><td>${num(f.feeUsd||0,5)}</td><td>${esc(f.reason||"—")}</td></tr>`).join("");
   body.innerHTML=`<div class="risk-grid">${signals}</div>
@@ -898,7 +898,7 @@ function cartridgeCardMarkup(cart) {
       <div class="metric"><span>权益 (USDT)</span><b>${runtime.equityUsd == null ? "—" : num(runtime.equityUsd, 2)}</b></div>
       <div class="metric"><span>净盈亏 (USDT)</span><b class="${pnlClass(runtime.netPnlUsd)}">${runtime.netPnlUsd == null ? "—" : num(runtime.netPnlUsd, 2)}</b></div>
       <div class="metric"><span>收益率</span><b class="${pnlClass(runtime.returnPct)}">${runtime.returnPct == null ? "—" : `${num(runtime.returnPct, 2)}%`}</b></div>
-      <div class="metric"><span>最大回撤</span><b>${runtime.drawdownPct == null ? "—" : `${num(runtime.drawdownPct, 2)}%`}</b></div>
+      <div class="metric"><span>当前回撤</span><b>${runtime.drawdownPct == null ? "—" : `${num(runtime.drawdownPct, 2)}%`}</b></div>
       <div class="metric"><span>持仓数</span><b>${runtime.openPositionsCount ?? 0}</b></div>
     </div>
     <div class="protect-row">${protectionMarkup(runtime)}</div>
@@ -1147,6 +1147,10 @@ async function importCartridgePayload({ fileName, content }) {
       }
     } catch {}
   }
+  if(lower.endsWith('.json')){
+    const raw=JSON.parse(body.content),cart=raw.cartridge||raw;
+    if(cart.builtin&&loadedCartridges().some(c=>c.id===cart.id)&&!confirm("导入将替换预览版同名磁带的参数与配额，保持模拟停用。原版不受影响。继续？"))return;
+  }
   if(body.scriptContent||lower.endsWith('.mjs')||JSON.parse(body.content)?.cartridge?.entry||JSON.parse(body.content)?.entry){
     if(!confirm("此磁带包含本机可执行代码，可访问本机文件与网络。确认已审查并信任来源？导入后默认停用。"))return;
     body.trustedScript=true;
@@ -1154,7 +1158,7 @@ async function importCartridgePayload({ fileName, content }) {
   await api("/api/strategies/import", { method: "POST", body });
   await refreshStrategies();
   renderStrategyDeck();
-  toast("已导入磁带");
+  toast("已导入磁带，默认模拟停用");
 }
 
 async function pickAndImportCartridge() {
@@ -1692,7 +1696,7 @@ $("btn-csv").addEventListener("click", async () => {
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "arbdesk-jobs.csv";
+    a.download = "arbdesk-paper-trades.csv";
     a.click();
     URL.revokeObjectURL(a.href);
   } catch (e) { toast(e.message); }

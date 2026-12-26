@@ -1,4 +1,4 @@
-import {initPreview,backupSettings,PreviewFeed,mergeMarket,notes,portfolio} from './preview.mjs';
+import {initPreview,backupSettings,PreviewFeed,mergeMarket,notes,portfolio,paperCsv} from './preview.mjs';
 import {labUi} from './lab-ui.mjs';
 import {explain} from './local-risk.mjs';
 import {LabFeed,LabMarket} from './lab-feed.mjs';
@@ -254,7 +254,7 @@ export class Desk {
         size:Math.min(Number(funding.params.maxExposureUsd),Number(funding.allocationUsd))
       };
     }
-    if(this.preview&&funding?.enabled)this.engine.feed.enable?.();
+    if(this.preview&&process.env.ARBDESK_OFFLINE_CHECK!=='1')this.engine.feed.enable?.();
     this.engine.onProtectionReconcile=async(reason)=>this.reconcileProtection(reason);
     this.engine.exec.protection=this.liveProtection;
     this.engine.exec.cartridgeRisk=funding?.risk||{nativeStopLoss:true,stopLossPct:2};
@@ -341,7 +341,7 @@ export class Desk {
     snap.allocator=this.allocatorSummary();
     if(this.preview){
       snap.preview=true;
-      snap.ready=!!v2?.ready&&!v2.lastError;snap.link=snap.ready?'up':'down';
+      snap.ready=!!v2?.ready&&!v2.lastError&&Date.now()-v2.updatedMs<=45000;snap.link=snap.ready?'up':'down';
       snap.labNotes=notes(this.fast,this.accountEquityUsd());
       snap.labRisk=this.fast?.market()?.risk||{};
       snap.signalError=this.v2Paper?.active?(this.v2Paper.lastError||(!this.v2Paper.hud?'正在载入全市场行情':'')):'';
@@ -466,6 +466,17 @@ export class Desk {
       if(path==='/api/strategies/import'){
         const obj=typeof d.content==='string'?JSON.parse(d.content):d.content;
         const cart=obj.cartridge||obj;
+        if(cart.builtin&&this.cartridges.exists(cart.id)){
+          const id=cart.id;
+          if(!['v1-funding-arb','v2-trend-1d','v2-stat-arb-6pair'].includes(id)||cart.entry||obj.script||d.scriptContent)
+            throw problem('无法识别内置配置');
+          const original=this.cartridges.get(id);
+          if(original.enabled||Object.keys(this.cartridgeRuntime.books.get(id)?.positions||{}).length)
+            throw problem('请先平仓并停用同名磁带，再导入参数');
+          const saved=this.cartridges.update(id,{params:cart.params,risk:cart.risk,allocationUsd:cart.allocationUsd,
+            allocationPct:cart.allocationPct,allocationMode:cart.allocationMode,mode:'paper',enabled:false});
+          return {ok:true,cartridge:saved};
+        }
         if((d.scriptContent||obj.script||cart.entry)&&!d.trustedScript)throw problem('请先确认信任脚本来源');
         cart.mode='paper';cart.enabled=false;d.content=JSON.stringify(obj);
       }
@@ -665,6 +676,7 @@ export class Desk {
           const id=url.searchParams.get('id'),job=id&&this.db.get('jobs',id);
           if(job&&job.scope===e.scope)return send(200,{job,tickets:this.db.tickets(id)});
         }
+        if(this.preview&&path==='/api/csv')return send(200,paperCsv(this.cartridgeRuntime.books),'text/csv');
         if(path==='/api/csv')return send(200,asCsv(this.db.list('jobs',{scope:e.scope,limit:-1})),'text/csv');
         if(path==='/api/pairs'){
           const ex=e.feed.clients.get(url.searchParams.get('id'));

@@ -16,6 +16,7 @@ const {Desk}=await load('service'),{Ledger}=await load('ledger');
 const {OkxPublicClient}=await load('v2-paper-engine');
 const day=86400000,midnight=Math.floor(Date.now()/day)*day;
 if(!process.argv.includes('--public')){
+  process.env.ARBDESK_OFFLINE_CHECK='1';
   OkxPublicClient.prototype.getInstruments=async syms=>Object.fromEntries(syms.map(s=>[s,{state:'live',ctValCcy:s.slice(0,3),ctVal:s.startsWith('BTC')?.01:.1,ctMult:1,lotSz:.01,minSz:.01}]));
   OkxPublicClient.prototype.getTickers=async syms=>Object.fromEntries(syms.map(s=>[s,{bid:1999.9,ask:2000,ts:Date.now()}]));
   OkxPublicClient.prototype.get=async()=>Array.from({length:98},(_,i)=>[midnight-(i+1)*day,2000,2001,1999,2000,0,0,0,'1']);
@@ -43,6 +44,13 @@ try{
   await request('start',{cfg:{mode:'live'}},400);
   await request('strategies/update',{id:'v4-trend',mode:'live'},400);
   await request('pause',{});
+  const old=await request('strategies/export?id=v2-trend-1d');
+  old.cartridge.params.breakoutDays=26;
+  old.cartridge.mode='live';
+  const migrated=await request('strategies/import',{content:old});
+  assert.equal(migrated.cartridge.params.breakoutDays,26);
+  assert.equal(migrated.cartridge.mode,'paper');
+  assert.equal(migrated.cartridge.enabled,false);
   const bundle=await request('strategies/export?id=v4-trend');
   bundle.cartridge.id='test-import';bundle.cartridge.entry='./test-import.mjs';
   bundle.cartridge.mode='live';bundle.scriptFilename='test-import.mjs';

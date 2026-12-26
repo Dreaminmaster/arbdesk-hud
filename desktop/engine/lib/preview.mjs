@@ -62,3 +62,18 @@ export function portfolio(books,market){
   return {realized:sum('realizedPnlUsd'),unrealized:sum('unrealUsd'),fees:sum('feesUsd'),funding:sum('fundingUsd'),
     trades:all.reduce((n,b)=>n+b.fills.length,0),openPositions,blended:{equity,pnlUsd:net,pnlPct:100*net/54,grossUsd:sum('grossUsd')}};
 }
+
+export function paperCsv(books){
+  const out=[];
+  for(const [id,b] of books){
+    for(const f of b.fills)out.push([f.ts,id,f.symbol,'fill',f.qty,f.px,f.feeUsd,'',f.reason]);
+    for(const f of b.fundingLog||[])out.push([f.ft,id,f.symbol,'funding',f.atSettlement,f.px,'',f.usd,'']);
+  }
+  function cell(v){
+    if(typeof v==='number')return String(v);
+    let text=String(v??'');
+    if(/^\s*[=+@-]/.test(text))text="'"+text;
+    return '"'+text.replaceAll('"','""')+'"';
+  }
+  return '\uFEFFUTC,策略,合约,类型,张数,价格,手续费,资金费,说明\r\n'+out.sort((a,b)=>a[0]-b[0]).map(([ts,...r])=>[new Date(ts).toISOString(),...r].map(cell).join(',')).join('\r\n');
+}

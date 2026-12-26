@@ -32,7 +32,7 @@
         <div class="controls">
           <button id="btn-run" class="btn primary" type="button">启动</button>
           <button hidden id="btn-live" class="btn" type="button">实盘</button>
-          <button id="btn-kill" class="btn danger" type="button">停止</button>
+          <button id="btn-kill" class="btn danger" type="button" title="保留已有模拟仓位">停止新委托</button>
         </div>
       </header>
 
@@ -163,7 +163,7 @@
                 <div class="filters" id="route-filters">
                   <select id="route-strategy"></select>
                   <input id="route-search" type="search" placeholder="币对 / 路径" />
-                  <button id="btn-csv" class="btn ghost" type="button">导出 CSV</button>
+                  <button id="btn-csv" class="btn ghost" type="button" title="导出合约磁带的模拟成交与资金费">导出 CSV</button>
                 </div>
               </div>
               <div class="table-wrap positions-wrap" id="blotter-positions">
@@ -288,7 +288,7 @@
 
           <section id="view-risk" class="view">
             <div class="risk-lead">
-              <div><div class="risk-cap">ARBDESK &nbsp; / &nbsp; LOCAL &nbsp; 04</div>
+              <div><div class="risk-cap">ARBDESK &nbsp; / &nbsp; 本地模型</div>
               <h2>波动风险与交易记录</h2></div>
               <button class="btn" type="button" id="risk-deck">管理策略磁带 →</button>
             </div>
