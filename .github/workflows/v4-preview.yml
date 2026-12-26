@@ -1,0 +1,58 @@
+name: ArbDesk V4 Mac preview
+on:
+  push:
+    branches: [preview/arbdesk-v4-mac]
+permissions:
+  contents: read
+jobs:
+  apple-silicon:
+    if: contains(github.event.head_commit.message, '[mac-preview]')
+    runs-on: macos-15
+    timeout-minutes: 22
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install locked dependencies
+        run: |
+          test "$(uname -m)" = arm64
+          npm ci
+          npm ci --prefix engine --omit=dev
+      - name: Test strategy and engine
+        run: node --test --test-concurrency=1 test/*.test.mjs
+      - name: Build preview without publishing
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx --no-install electron-builder --mac dmg --arm64 --publish never
+      - name: Verify disk image and packaged engine
+        run: |
+          set -euo pipefail
+          cd dist
+          mv ArbDesk-arm64.dmg ArbDesk-4.0.0-preview-arm64.dmg
+          dmg=ArbDesk-4.0.0-preview-arm64.dmg
+          hdiutil verify "$dmg"
+          mount="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$(find "$mount" -maxdepth 1 -name '*.app' -print -quit)"
+          test -n "$app"
+          codesign --verify --deep --strict "$app"
+          bin="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          lipo -verify_arch arm64 "$app/Contents/MacOS/$bin"
+          ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/$bin" ../scripts/preview-check.mjs "$app/Contents/Resources"
+          shasum -a 256 "$dmg" > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ArbDesk-4.0.0-preview-arm64
+          path: |
+            desktop/dist/ArbDesk-4.0.0-preview-arm64.dmg
+            desktop/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
