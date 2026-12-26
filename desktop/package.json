@@ -1,6 +1,6 @@
 {
   "name": "arbdesk-desktop",
-  "version": "4.1.0-rc.1",
+  "version": "5.0.0-rc.1",
   "private": true,
   "description": "ArbDesk desktop trading workbench",
   "type": "module",

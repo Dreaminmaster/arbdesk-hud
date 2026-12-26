@@ -1,18 +1,18 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; form-action 'none'; base-uri 'none'">
-<title>ArbDesk Trade · OKX</title><link rel="stylesheet" href="./trader.css"></head>
-<body><header><strong>ArbDesk　/　OKX 永续</strong><b id="flag">未连接</b></header>
+<title>ArbDesk Trade · 多账户</title><link rel="stylesheet" href="./trader.css"></head>
+<body><header><strong>ArbDesk　/　USDT 永续</strong><button id="new">＋ 新交易窗口</button><button id="manage">管理磁带与插件</button><b id="flag">未连接</b></header>
 <main><aside>
 <h2>连接交易账户</h2>
-<label>交易环境<select id="env"><option value="demo">OKX 模拟交易</option><option value="live">OKX 实盘 · 真实资金</option></select></label>
+<label>交易所<select id="venue"></select></label><label>交易环境<select id="env"><option value="demo">交易所模拟</option><option value="live">实盘 · 真实资金</option></select></label>
 <label>策略磁带<select id="plan"><option value="v4">V4 · BTC / ETH 日线突破</option><option value="v5">V5 · 本地 AI 波动降仓</option></select></label>
-<label>仓位计算预算 · USDT<input id="limit" type="number" min="0.01" step="0.01" max="54" value="54"></label>
-<label>API Key<input id="key" type="password" autocomplete="off"></label>
+<label>本地模型<select id="model"></select></label><p id="hint"></p><label>仓位计算预算 · USDT<input id="limit" type="number" min="0.01" step="0.01" max="54" value="54"></label>
+<label><span id="keylabel">API Key</span><input id="key" type="password" autocomplete="off"></label>
 <label>Secret Key<input id="secret" type="password" autocomplete="off"></label>
 <label>Passphrase<input id="phrase" type="password" autocomplete="off"></label>
 <button id="connect">连接并检查账户</button>
 <p>仅使用独立交易账户，开启读取、交易权限，关闭提现。BTC 和 ETH 均需单向持仓、逐仓 1 倍。密钥只在本次连接使用。</p>
-<p>切换磁带或环境前请先暂停、平仓并断开连接。请勿同时运行其他实盘程序。</p>
+<p>切换磁带或环境前请先暂停、核对空仓并断开连接。请勿同时运行其他实盘程序。</p>
 </aside>
 <section><h2 id="account">账户检查</h2>
 <div class="stats"><div>USDT 权益<strong id="eq">—</strong></div><div>可用余额<strong id="free">—</strong></div><div>当日权益变化<strong id="day">—</strong></div></div>
@@ -20,10 +20,19 @@
 <article><strong id="msg">未连接</strong><p id="signal"></p><p id="details"></p><small id="ts"></small></article>
 <h3>交易所仓位与标记价格止损</h3><pre id="positions">尚未查询</pre>
 <h3>自动交易</h3>
-<p>限 BTC 和 ETH。每个品种开仓估值最多为预算的 35%，约 5% 价格止损，市价成交可能滑点。账户日内权益下降达预算 3% 时限制新开仓。亏损可能超过止损金额。</p>
+<p>限 BTC 和 ETH。每个品种开仓估值最多为预算的 35%，止损比例见左侧，市价成交可能滑点。账户日内权益下降达预算 3% 时限制新开仓。亏损可能超过止损金额。</p>
 <input id="confirm" placeholder="连接并核对后输入确认词" autocomplete="off">
 <div class="row"><button id="arm">开启自动交易</button><button id="pause">暂停委托</button><button id="refresh">重新核对</button></div>
 <div class="row"><button id="close">平第一笔仓位</button><button id="ack">确认已核对空仓</button><button id="disconnect">断开连接</button></div>
-<p>平仓需先暂停，再输入「确认平仓」。关闭窗口或休眠会暂停本地委托，保留已有仓位。止损未确认或订单异常时，请立即在 OKX 核对和处理。</p>
+<p>平仓需先暂停，再输入「确认平仓」。关闭窗口或休眠会暂停本地委托，保留已有仓位。止损未确认或订单异常时，请立即在交易所 核对和处理。</p>
 <h3>本机最近订单与状态</h3><pre id="fills">无</pre>
-</section></main><script src="./trader.js"></script></body></html>
+</section></main>
+<dialog id="editor">
+<div class="row"><h2>磁带与插件</h2><button id="done">关闭</button></div>
+<label>已安装<select id="installed"></select></label>
+<div class="row"><button id="duplicate">复制为新磁带</button><button id="sample">脚本策略</button><button id="ai">本地模型</button><button id="gateway">交易所插件</button></div>
+<p>编辑下方 JSON。内置模块请先复制。新磁带请使用不同的 id。外部脚本只能返回目标仓位，不能直接访问账户。交易所插件需要配套的本机服务。</p>
+<textarea id="source" spellcheck="false"></textarea>
+<p id="feedback"></p>
+<div class="row"><button id="try">离线试算</button><button id="read">导入文件</button><input hidden id="file" type="file" accept=".json,.mjs,.js"><button id="export">导出已安装项</button><button id="add">添加</button><button id="replace">替换</button><button id="delete">删除</button></div>
+</dialog><script src="./trader.js"></script></body></html>

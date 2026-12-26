@@ -13,6 +13,7 @@
     "ccxt": "4.5.98",
     "decimal.js": "10.6.0",
     "http-proxy-agent": "7.0.2",
-    "https-proxy-agent": "7.0.6"
+    "https-proxy-agent": "7.0.6",
+    "quickjs-emscripten": "0.32.0"
   }
 }

@@ -19,5 +19,5 @@ contextBridge.exposeInMainWorld('tradeWindow',{open:()=>ipcRenderer.invoke('orde
 
 ipcRenderer.on('orders:light',(_,live)=>{
   const button=document.getElementById('trade-open');
-  if(button)button.textContent=live?'实盘运行中 · 管理':'OKX 实盘 / 模拟';
+  if(button)button.textContent=live?'实盘运行中 · 管理':'交易账户 / 实盘';
 });

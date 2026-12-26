@@ -14,3 +14,11 @@ article,.stats,pre{border:1px solid #293445;background:#131b26;border-radius:10p
 pre{white-space:pre-wrap;font:13px/1.65 ui-monospace,monospace;margin:0}#confirm{margin:0}
 
 #details{white-space:pre-line}
+
+header{align-items:center;z-index:3;padding:12px 28px}header strong{margin-right:auto}
+header button,dialog .row h2+button{width:auto;margin:0;font-size:13px;padding:8px 12px}
+dialog{width:min(750px,92vw);background:#101721;color:#e6f0ff;border:1px solid #354659;border-radius:15px;padding:24px}
+dialog::backdrop{background:#02060bd9}dialog .row{align-items:center;justify-content:space-between}
+dialog h2{margin:0}dialog textarea{width:100%;height:36vh;color:#c8f6eb;background:#080e14;resize:vertical;border:1px solid #334151;border-radius:9px;padding:12px;font:13px/1.6 ui-monospace,monospace}
+#feedback,#hint{color:#edba79}#add{background:#52d3b8;color:#081513}#delete{color:#ff927c}
+label[hidden]{display:none}

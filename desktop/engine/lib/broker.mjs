@@ -1,7 +1,9 @@
 import {randomUUID} from 'node:crypto';
 import {existsSync,readFileSync,writeFileSync,renameSync} from 'node:fs';
 import {join} from 'node:path';
-import {apiFor,marketFor} from './okx-trade.mjs';
+import {Extensions,customTargets,fingerprint,sandbox} from './extensions.mjs';
+import {adapter as apiFor} from './venues.mjs';
+import {marketFor} from './okx-trade.mjs';
 import {fresh,validSize,intent,settle} from './verified-orders.mjs';
 import {decide} from './trade-signal.mjs';
 
@@ -9,10 +11,11 @@ const symbols=['BTC-USDT-SWAP','ETH-USDT-SWAP'];
 const check=(ok,msg)=>{if(!ok)throw Error(msg)};
 const number=v=>v!==''&&v!=null&&Number.isFinite(+v);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const one=a=>{check(a?.length===1,'OKX 返回记录不完整');return a[0]};
+const one=a=>{check(a?.length===1,'交易所 返回记录不完整');return a[0]};
 const nowDay=()=>Math.floor(Date.now()/86400000);
 export class Broker {
   constructor(dir,make=apiFor,market=marketFor,delay=sleep){
+    this.library=new Extensions(dir);
     Object.assign(this,{dir,make,market,delay,armed:false,busy:false,msg:'未连接'});
   }
   save(){
@@ -24,7 +27,7 @@ export class Broker {
     this.armed=false;this.epoch=(this.epoch||0)+1;this.msg=msg;
   }
   status(){
-    return {env:this.env,uid:this.uid,armed:this.armed,busy:this.busy,msg:this.msg,eq:this.eq,free:this.free,
+    return {venue:this.venue,model:this.model?.id,stopPct:this.plugin?.stopLossPct,env:this.env,uid:this.uid,armed:this.armed,busy:this.busy,msg:this.msg,eq:this.eq,free:this.free,
       checked:this.checked,dayChange:this.b&&this.eq!=null?this.eq-this.b.start:null,plan:this.plan,limit:this.limit,
       details:this.details,positions:this.positions,orders:this.b?.fills.slice(-8).reverse(),pending:this.b?.pending?.body.clOrdId,signal:this.signal};
   }
@@ -38,15 +41,20 @@ export class Broker {
         check(!this.uid,'请先断开原账户');
         check(!this.armed,'请先暂停');
         this.uid=this.api=this.b=this.checked=this.eq=this.free=this.positions=this.signal=null;
-        check(['v4','v5'].includes(d.plan)&&Number.isFinite(d.limit)&&d.limit>0&&d.limit<=54,'预算应大于 0 且不超过 54 USDT');
+        const plugin=this.library.get('strategy',d.plan),venue=d.venue||'okx';
+        const profile=this.library.get('venue',venue),model=this.library.get('model',d.model||plugin.model);
+        const version=fingerprint(plugin,model,profile);
+        check(['demo','live'].includes(d.env)&&Number.isFinite(d.limit)&&d.limit>0&&d.limit<=plugin.allocationUsd,'预算超过磁带上限或环境无效');
+        d={...d,venue,gateway:profile.port?profile:null};
         const api=this.make(d),cfg=one(await api('account/config'));
-        check(/^\d+$/.test(cfg.uid)&&cfg.posMode==='net_mode','请使用 OKX 单向持仓模式');
+        check(/^\d{1,40}$/.test(cfg.uid)&&cfg.posMode==='net_mode','请使用交易所单向持仓模式');
         const perms=String(cfg.perm).split(',').map(x=>x.trim());
         check(perms.includes('trade')&&perms.every(p=>['read_only','trade'].includes(p)),'API 需要交易权限，禁止提现权限');
-        const file=join(this.dir,'orders-'+d.env+'-'+cfg.uid+'.json');
+        const file=join(this.dir,'orders-'+(venue==='okx'?'':venue+'-')+d.env+'-'+cfg.uid+'.json');
+        check(!this.claim||this.claim(file),'该交易所账户已由另一窗口连接');
         const b=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):
           {positions:{},fills:[],realizedPnlUsd:0,stops:{},day:null};
-        Object.assign(this,{api,file,b,uid:cfg.uid,env:d.env,plan:d.plan,limit:d.limit,feed:this.market(api)});
+        Object.assign(this,{api,file,b,plugin,model,venue,version,uid:cfg.uid,env:d.env,plan:d.plan,limit:d.limit,feed:this.market(api)});
       }
       check(this.api,'请先连接账户');
       if(action==='arm')check(this.checked&&d.confirm===(this.env==='live'?'确认实盘':'确认模拟')&&d.uid===this.uid,'请核对账户并输入确认词');
@@ -89,7 +97,7 @@ export class Broker {
       if(i)await this.delay(700);
       const {instId,clOrdId}=p.body;
       const row=one(await this.api('trade/order',{instId,clOrdId}));
-      settle(this.b,this.plan,row);
+      settle(this.b,this.b.plan||this.plan,row);
       this.save();
       if(!this.b.pending)return;
     }
@@ -114,13 +122,13 @@ export class Broker {
       const local=b.positions[p.instId];
       check(symbols.includes(p.instId)&&local&&p.posSide==='net'&&p.mgnMode==='isolated'&&+p.lever===1&&
         Math.abs(local.qty-p.pos)<1e-9&&Math.abs(local.avg/p.avgPx-1)<.0001&&(!local.posId||local.posId===p.posId)&&p.posId,
-        '有外部仓位或账本不符，请到 OKX 核对');
+        '有外部仓位或账本不符，请到交易所核对');
       local.posId=p.posId;
     }
     for(const s of Object.keys(b.positions))if(!pos.some(p=>p.instId===s)){
-      b.fills.push({symbol:s,ts:Date.now(),qty:-b.positions[s].qty,reason:'价格止损',state:'交易所仓位消失，成交以 OKX 为准'});
+      b.fills.push({symbol:s,ts:Date.now(),qty:-b.positions[s].qty,reason:'价格止损',state:'交易所仓位消失，成交以交易所为准'});
       delete b.positions[s];delete b.stops[s];
-      b.review='仓位已在交易所关闭，请在 OKX 核实后确认';
+      b.review='仓位已在交易所关闭，请在交易所核实后确认';
     }
     if(b.day!==nowDay()){b.day=nowDay();b.start=this.eq}
     this.save();
@@ -128,7 +136,7 @@ export class Broker {
     this.unprotected=[];
     for(const p of pos){
       const meta=b.stops[p.instId];
-      const sl=stops.find(a=>meta&&a.instId===p.instId&&a.algoClOrdId===meta.id&&a.state==='live'&&
+      const sl=stops.find(a=>meta&&a.instId===p.instId&&(a.algoClOrdId===meta.id||(this.venue==='bybit'&&a.positionStop===true))&&a.state==='live'&&
         a.side===(+p.pos>0?'sell':'buy')&&+a.sz===Math.abs(+p.pos)&&+a.slTriggerPx===meta.price&&
         a.slTriggerPxType==='mark'&&+a.slOrdPx===-1&&a.tdMode==='isolated'&&String(a.reduceOnly)==='true');
       if(!sl){this.unprotected.push(p.instId);continue}
@@ -138,10 +146,10 @@ export class Broker {
       await this.feed.step();
       return;
     }
-    check(!this.unprotected.length,'未确认交易所止损，立即到 OKX 检查持仓及止损');
-    check(used.size===stops.length,'请先核对 OKX 遗留或外部条件单');
-    for(const s of symbols)check(lever.some(x=>x.instId===s&&x.mgnMode==='isolated'&&+x.lever===1),'请在 OKX 将 BTC 和 ETH 永续逐仓杠杆均设为 1 倍');
-    check(!pos.length||b.plan===this.plan&&b.limit===this.limit,'有仓位，请按原策略和预算连接 '+b.plan+' / '+b.limit);
+    check(!this.unprotected.length,'未确认交易所止损，立即到交易所检查持仓及止损');
+    check(used.size===stops.length,'请先核对交易所遗留或外部条件单');
+    for(const s of symbols)check(lever.some(x=>x.instId===s&&x.mgnMode==='isolated'&&+x.lever===1),'请在交易所将 BTC 和 ETH 永续逐仓杠杆均设为 1 倍');
+    check(!pos.length||b.plan===this.plan&&b.limit===this.limit&&(!b.version||b.version===this.version),'有仓位，请按原策略和预算连接 '+b.plan+' / '+b.limit+' / '+(b.model||'默认模型'));
     // Let the exchange publish its confirmed candle before computing a new daily signal.
     if(Date.now()%86400000<30000){
       this.targets=[];this.checked=Date.now();
@@ -151,13 +159,38 @@ export class Broker {
     await this.feed.step();
     const m=this.feed.marketSnapshot();
     const positions=Object.entries(b.positions).map(([symbol,p])=>({symbol,...p}));
-    const rows=decide({...m,symbols,report:(symbol,text)=>this.details.push(symbol.slice(0,3)+' · '+text),localRisk:m.risk,nowMs:Date.now(),equityUsd:Math.min(this.eq,this.limit),
-      positions,cartridge:{kind:'custom',mode:'live',allocationUsd:this.limit,risk:{stopLossPct:5},params:{targetVolPct:12.5}}},b.fills,this.plan==='v5');
+    const plugin=this.plugin,stop=plugin.stopLossPct;
+    const ctx={...m,symbols,report:(symbol,text)=>this.details.push(symbol.slice(0,3)+' · '+text),localRisk:m.risk,nowMs:Date.now(),
+      equityUsd:Math.min(this.eq,this.limit),positions,costsIncluded:true,
+      fills:b.fills.slice(-500).map(({symbol,ts,qty,px,reason,feeUsd})=>({symbol,ts,qty,px,reason,feeUsd})),
+      cartridge:{kind:'custom',id:this.plan,mode:this.env,allocationUsd:this.limit,risk:{stopLossPct:stop},params:plugin.params}};
+    const rows=plugin.script?await customTargets(plugin,ctx):decide(ctx,b.fills,this.model.id==='knn');
+    const factor=this.model.script?await sandbox(this.model.script,ctx):1;
+    check(Number.isFinite(factor)&&factor>=0&&factor<=1,'模型须返回 0 到 1 的新仓比例');
+    for(const pos of positions){
+      const q=m.quotes[pos.symbol],dir=Math.sign(pos.qty);
+      if(dir*((dir>0?q.bid:q.ask)/pos.avg-1)<=-stop/100+1e-12){
+        const item=rows.find(x=>x.symbol===pos.symbol);
+        if(item)Object.assign(item,{targetContracts:0,reason:'价格止损'});
+        else rows.push({symbol:pos.symbol,targetContracts:0,reason:'价格止损'});
+      }
+    }
     this.targets=rows.filter(t=>{
-      if(!t.targetContracts)return true;
+      if(!t.targetContracts)return !!b.positions[t.symbol];
       if(b.positions[t.symbol])return false;
       const spec=m.specs[t.symbol],q=m.quotes[t.symbol];
+      const cut=plugin.script&&this.model.id==='knn'&&m.risk?.[t.symbol]?.show&&m.risk[t.symbol].knn>1.5*m.risk[t.symbol].base;
+      const scale=cut ? .5 : factor;
+      const rejected=why=>{this.details.push(t.symbol+' · '+why);return false};
+      if(!scale)return rejected('本地模型暂停新仓');
+      const raw=t.targetContracts;
+      t.targetContracts=Math.sign(raw)*Number((Math.floor(Math.abs(raw)*scale/spec.lotSz+1e-9)*spec.lotSz).toFixed(10));
+      if(!validSize(Math.abs(t.targetContracts),spec))return rejected('低于最小数量或步长无效');
+      if(b.fills.some(f=>f.symbol===t.symbol&&Math.floor(f.ts/86400000)===nowDay()))return rejected('当日已有成交');
+      if((q.ask-q.bid)/q.bid>.00051)return rejected('价差过大');
       const size=Math.abs(t.targetContracts)*q.ask*spec.ctMult*spec.ctVal;
+      if(Math.abs(t.targetContracts)*q.bid*spec.ctMult*spec.ctVal<(spec.minCost||0))return rejected('最低名义金额 '+spec.minCost+' U');
+      if(size>ctx.equityUsd*.35+1e-8)return rejected('超过单币 35% 上限');
       if(size>this.free*.9){this.details.push(t.symbol+' · 可用余额不足');return false}
       this.details.push(t.symbol+' · 估计名义金额 '+size.toFixed(2)+' U，按单边 8 基点估算往返成本 '+(size*.0016).toFixed(4)+' U，未含资金费');
       return true;
@@ -165,7 +198,7 @@ export class Broker {
     if(this.eq<=b.start-this.limit*.03){b.blocked=b.day;this.save()}
     this.targets.sort((a,b)=>Number(a.targetContracts!==0)-Number(b.targetContracts!==0));
     this.locked=b.blocked===b.day;
-    this.signal=this.targets.map(t=>t.symbol+' '+t.reason+' '+t.targetContracts+' 张').join(' · ')||'暂无可执行信号，UTC 00:00–01:00 检查开仓';
+    this.signal=this.targets.map(t=>t.symbol+' '+t.reason+' '+t.targetContracts+' 张').join(' · ')||(plugin.script?'暂无可执行信号':'暂无可执行信号，UTC 00:00–01:00 检查开仓');
     if(this.locked){this.targets=this.targets.filter(t=>t.targetContracts===0);this.signal='当日账户权益降幅达到预算的 3%，仅允许退出'}
     this.checked=Date.now();
   }
@@ -178,13 +211,14 @@ export class Broker {
       check(row.targetContracts===0,'禁止加仓和反转');body.reduceOnly=true;
     }else{
       const cost=Math.abs(qty)*q.ask*spec.ctMult*spec.ctVal;
-      check(!closing&&!this.locked&&cost<=Math.min(this.limit*.35,this.free*.9)&&Date.now()%86400000<3600000,'余额、交易时段或风险预算不满足');
+      check(!closing&&!this.locked&&cost<=Math.min(this.limit*.35,this.free*.9)&&(this.plugin.script||Date.now()%86400000<3600000),'余额、交易时段或风险预算不满足');
       const tick=spec.tickSz;
-      const price=+((qty>0?Math.ceil(q.ask*.95/tick):Math.floor(q.bid*1.05/tick))*tick).toFixed(10);
+      const rate=this.plugin.stopLossPct/100;
+      const price=+((qty>0?Math.ceil(q.ask*(1-rate)/tick):Math.floor(q.bid*(1+rate)/tick))*tick).toFixed(10);
       check(price>0&&(qty>0?price<q.bid:price>q.ask),'止损价格异常');
       const id='SL'+randomUUID().replaceAll('-','').slice(0,28);
       body.attachAlgoOrds=[{attachAlgoClOrdId:id,slTriggerPx:String(price),slOrdPx:'-1',slTriggerPxType:'mark'}];
-      b.stops[s]={id,price};b.plan=this.plan;b.limit=this.limit;
+      b.stops[s]={id,price};b.plan=this.plan;b.limit=this.limit;b.model=this.model.id;b.version=this.version;b.venue=this.venue;
     }
     check(this.epoch===epoch&&(this.armed||closing)&&!b.pending,'已暂停或已有待核订单');
     b.pending=intent(body,old,spec,row.reason);this.save();

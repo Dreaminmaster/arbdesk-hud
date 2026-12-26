@@ -105,3 +105,25 @@ test('V5 short exposure is halved only when the model qualifies',async()=>{
   ctx.localRisk[s].show=false;assert.equal(decide(ctx,[],true)[0].targetContracts,normal);
   ctx.quotes[s].ask=2010;assert.equal(decide(ctx,[],false).length,0);
 });
+test('custom live strategy and model apply size, stop and version pinning',async t=>{
+  const x=setup(t),lib=x.b.library;
+  lib.change('add',{type:'model',id:'half',name:'half',script:'function evaluate(ctx){return 0.5}'});
+  const item={id:'mine',name:'mine',model:'half',stopLossPct:2,script:'export async function evaluate(ctx){return [{symbol:ctx.symbols[0],targetContracts:.2}]}'};
+  lib.change('add',item);
+  const c={...config,plan:'mine'};
+  await x.b.run('connect',c);const r=await x.b.run('arm',arm);
+  assert.equal(r.armed,true,r.msg);assert.equal(x.sent[0].sz,'0.1');assert.equal(r.positions[0].stop,1960);
+  const b=x.newBroker();const changed=await b.run('connect',{...c,model:'off'});
+  assert.match(changed.msg,/原策略/);assert.equal(changed.armed,false);
+});
+test('script cannot exceed the broker budget or choose an arbitrary instrument',async t=>{
+  for(const [symbol,sz] of [[btc,500],['OTHER',.1]]){
+    const x=setup(t);x.b.library.change('add',{id:'mine',name:'mine',script:'function evaluate(){return '+JSON.stringify([{symbol,targetContracts:sz}])+'}'});
+    await x.b.run('connect',{...config,plan:'mine'});await x.b.run('arm',arm);assert.equal(x.sent.length,0);
+  }
+});
+test('a second window cannot claim an occupied ledger',async t=>{
+  const x=setup(t);x.b.claim=()=>false;
+  assert.match((await x.b.run('connect',config)).msg,/另一窗口/);
+  assert.equal(x.b.api,null);
+});

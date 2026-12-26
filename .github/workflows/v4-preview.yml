@@ -34,8 +34,8 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          mv ArbDesk-arm64.dmg ArbDesk-4.1.0-trade-arm64.dmg
-          dmg=ArbDesk-4.1.0-trade-arm64.dmg
+          mv ArbDesk-arm64.dmg ArbDesk-5.0.0-trade-arm64.dmg
+          dmg=ArbDesk-5.0.0-trade-arm64.dmg
           hdiutil verify "$dmg"
           mount="$(mktemp -d)"
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
@@ -56,9 +56,9 @@ jobs:
           shasum -a 256 "$dmg" | tee SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ArbDesk-4.1.0-trade-arm64
+          name: ArbDesk-5.0.0-trade-arm64
           path: |
-            desktop/dist/ArbDesk-4.1.0-trade-arm64.dmg
+            desktop/dist/ArbDesk-5.0.0-trade-arm64.dmg
             desktop/dist/SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0

@@ -1,6 +1,6 @@
 import {app,BrowserWindow,ipcMain,safeStorage,shell,dialog,powerMonitor} from 'electron';
 import {spawn} from 'node:child_process';
-import {existsSync,mkdirSync,readFileSync,writeFileSync,unlinkSync,statSync,renameSync} from 'node:fs';
+import {readdirSync,existsSync,mkdirSync,readFileSync,writeFileSync,unlinkSync,statSync,renameSync} from 'node:fs';
 import {basename,dirname,join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {homedir} from 'node:os';
@@ -236,8 +236,19 @@ app.whenReady().then(async()=>{
     createWindow();
     if(process.argv.includes('--trade-smoke')){
       await openOrders({sender:mainWindow.webContents});
-      const ok=await trader.webContents.executeJavaScript("window.broker.call('status').then(s=>!s.armed&&!s.uid&&document.getElementById('env').value==='demo')");
+      const ok=await trader.webContents.executeJavaScript("window.broker.call('status').then(s=>!s.armed&&!s.uid&&document.getElementById('env').value==='demo'&&window.broker.call('list').then(a=>a.length>=7))");
       if(!ok)throw Error('Trade IPC check failed');
+      const ready=await trader.webContents.executeJavaScript(`(async()=>{
+        for(let i=0;i<60&&!document.querySelector('#venue option');i++)await new Promise(r=>setTimeout(r,100));
+        document.getElementById('manage').click();
+        for(let i=0;i<60&&!document.querySelector('dialog[open]');i++)await new Promise(r=>setTimeout(r,100));
+        document.getElementById('sample').click();
+        const script=JSON.parse(document.getElementById('source').value);
+        const out=await window.broker.call('try',script);
+        return document.querySelectorAll('#venue option').length>=3&&out.includes('ETH-USDT-SWAP');
+      })()`);
+      if(!ready)throw Error('Extension check failed');
+      console.log('MODULES_OK');
       console.log('TRADE_WINDOW_OK');
       app.quit();return;
     }
@@ -265,38 +276,81 @@ app.on('before-quit',(e)=>{
   }
 });
 
-let trader,broker;
-function stopTrading(why){
-  broker?.pause(why);
-  if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('orders:light',false);
+let trader;
+const windows=new Map();
+const sessions=()=>Array.from(windows.values());
+const lib=name=>import(pathToFileURL(join(bundledEngineDir(),'lib',name+'.mjs')).href);
+function lights(){
+  if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('orders:light',sessions().some(s=>s.b.env==='live'&&s.b.armed));
 }
-async function openOrders(event){
-  if(event.sender!==mainWindow?.webContents)return;
-  if(trader){trader.show();trader.focus();return}
-  const {Broker}=await import(pathToFileURL(join(bundledEngineDir(),'lib/broker.mjs')).href);
-  if(trader)return;
-  broker??=new Broker(dataDir());
-  trader=new BrowserWindow({width:1060,height:920,minWidth:900,minHeight:650,backgroundColor:'#0c1016',
+function stopTrading(why){for(const s of sessions())s.b.pause(why);lights()}
+function attach(s,Broker){
+  const b=new Broker(dataDir());
+  b.claim=file=>{
+    if(sessions().some(x=>x!==s&&x.file===file))return false;
+    s.file=file;return true;
+  };
+  s.b=b;s.file=null;
+}
+async function openOrders(event,extra=false){
+  if(!extra&&event.sender!==mainWindow?.webContents)return;
+  const found=sessions().find(s=>!s.closed);
+  if(!extra&&found){found.win.show();found.win.focus();return}
+  const {Broker}=await lib('broker.mjs');
+  const win=new BrowserWindow({width:1110,height:944,minWidth:920,minHeight:680,backgroundColor:'#0c1016',
     webPreferences:{preload:join(__dirname,'trader.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,devTools:false}});
-  trader.webContents.setWindowOpenHandler(()=>({action:'deny'}));
-  trader.webContents.on('will-navigate',e=>e.preventDefault());
-  trader.webContents.on('render-process-gone',()=>stopTrading('交易窗口异常，已暂停'));
-  trader.webContents.on('did-start-loading',()=>stopTrading('交易窗口重新载入，自动委托暂停'));
-  trader.on('closed',()=>{stopTrading('交易窗口关闭，已暂停');trader=null;if(!broker.busy)broker=null});
-  await trader.loadFile(join(__dirname,'trader.html'));
+  trader=win;
+  const id=win.webContents.id,s={win,id,closed:false};attach(s,Broker);windows.set(id,s);
+  win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+  win.webContents.on('will-navigate',e=>e.preventDefault());
+  for(const event of ['render-process-gone','did-start-loading','unresponsive'])win.webContents.on(event,()=>{s.b.pause('窗口状态变化，已暂停');lights()});
+  win.on('closed',()=>{s.closed=true;s.b.pause();if(!s.b.busy)windows.delete(id);lights()});
+  await win.loadFile(join(__dirname,'trader.html'));
 }
-ipcMain.handle('orders:open',openOrders);
-ipcMain.handle('orders:control',async(event,action,d)=>{
-  if(!broker||event.sender!==trader?.webContents||event.senderFrame!==trader.webContents.mainFrame)throw Error('窗口无效');
+ipcMain.handle('orders:open',event=>openOrders(event));
+async function control(s,action,d){
+  try{return await s.b.run(action,d)}
+  finally{if(s.closed&&!s.b.busy)windows.delete(s.id);lights()}
+}
+function inUse(item){
+  const matches=b=>[b.plan,b.model,b.venue].includes(item.id);
+  if(sessions().some(({b})=>b.busy||matches(b.status())))return true;
+  for(const f of readdirSync(dataDir()).filter(x=>/^orders-.*\.json$/.test(x))){
+    const b=JSON.parse(readFileSync(join(dataDir(),f),'utf8'));
+    if((b.pending||Object.keys(b.positions||{}).length||b.review)&&matches(b))return true;
+  }
+  return false;
+}
+ipcMain.handle('orders:control',async(event,action,d={})=>{
+  const s=windows.get(event.sender.id);
+  if(!s||s.closed||event.senderFrame!==s.win.webContents.mainFrame)throw Error('窗口无效');
+  const b=s.b;
+  if(action==='new'){await openOrders(event,true);return}
+  if(action==='list')return b.library.list();
+  if(action==='try'){
+    try{return await (await lib('extensions.mjs')).tryModule(d)}
+    catch(e){return e.message}
+  }
+  if(action==='export'){
+    const item=b.library.get(d.type,d.id);
+    const r=await dialog.showSaveDialog(s.win,{defaultPath:item.id+'.json',filters:[{name:'JSON',extensions:['json']}]});
+    if(!r.canceled&&r.filePath)writeFileSync(r.filePath,JSON.stringify(item,null,2),{mode:0o600});
+    return;
+  }
+  if(['add','replace','delete'].includes(action)){
+    try{
+      if(b.uid||b.busy)throw Error('请在未连接的窗口管理模块');
+      if(action!=='add'&&inUse(d))throw Error('模块使用中，有未决订单或正在检查，请稍后重试');
+      return {items:b.library.change(action,d)};
+    }catch(e){return {error:e.message}}
+  }
   if(action==='disconnect'){
-    if(!broker.busy&&!broker.armed)broker=new broker.constructor(dataDir());
-    return broker.status();
+    if(!b.busy&&!b.armed)attach(s,b.constructor);
+    lights();return s.b.status();
   }
   if(!['status','arm','connect','refresh','pause','close','ack'].includes(action))throw Error('未知操作');
-  const result=await broker.run(action,d);
-  if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('orders:light',result.env==='live'&&result.armed);
-  return result;
+  return control(s,action,d);
 });
-setInterval(()=>{if(trader&&broker?.armed&&!broker.busy)void broker.run('refresh')},20000).unref();
+setInterval(()=>{for(const s of sessions())if(!s.closed&&s.b.armed&&!s.b.busy)void control(s,'refresh')},20000).unref();
 app.whenReady().then(()=>powerMonitor.on('suspend',()=>stopTrading('电脑休眠，已暂停。请重新核对')));
 app.on('before-quit',()=>stopTrading('退出应用'));
