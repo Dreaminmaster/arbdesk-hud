@@ -44,7 +44,7 @@ jobs:
           test -n "$app"
           codesign --verify --deep --strict "$app"
           bin="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
-          lipo -verify_arch arm64 "$app/Contents/MacOS/$bin"
+          lipo "$app/Contents/MacOS/$bin" -verify_arch arm64
           ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/$bin" ../scripts/preview-check.mjs "$app/Contents/Resources"
           shasum -a 256 "$dmg" > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
