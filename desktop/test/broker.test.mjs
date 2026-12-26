@@ -8,7 +8,7 @@ import {Broker} from '../engine/lib/broker.mjs';
 const D=86400000,T=Date.UTC(2026,8,1),btc='BTC-USDT-SWAP',eth='ETH-USDT-SWAP';
 const config={env:'live',plan:'v4',limit:54},arm={uid:'123',confirm:'确认实盘'};
 function setup(t){
-  t.mock.method(Date,'now',()=>T+2000);
+  t.mock.method(Date,'now',()=>T+40000);
   const dir=mkdtempSync(join(tmpdir(),'broker-'));t.after(()=>rmSync(dir,{recursive:true}));
   const x={pos:[],sl:[],sent:[],eq:54,lever:1,perm:'read_only,trade'};
   const api=async(path,d)=>{
@@ -78,4 +78,30 @@ test('signed API restricted to OKX with explicit simulated environment',async()=
     });
     await api('trade/order',{side:'buy'});
   }
+});
+
+test('UTC publication delay waits without sending; next refresh trades on confirmed bars',async t=>{
+  const x=setup(t);
+  Date.now.mock.mockImplementation(()=>T+1000);
+  await x.b.run('connect',config);await x.b.run('arm',arm);
+  assert.equal(x.sent.length,0);assert.ok(x.b.armed);
+  Date.now.mock.mockImplementation(()=>T+50000);await x.b.run('refresh');
+  assert.equal(x.sent.length,1);
+});
+test('minimum size is visible and never rounded up',async t=>{
+  const x=setup(t);await x.b.run('connect',{...config,limit:.01});
+  const state=await x.b.run('arm',arm);assert.equal(x.sent.length,0);
+  assert.match(state.details[0],/低于最小下单量/);
+});
+test('V5 short exposure is halved only when the model qualifies',async()=>{
+  const {decide}=await import('../engine/lib/trade-signal.mjs');
+  const s='example',bars=Array.from({length:25},(_,i)=>[T-(24-i)*D,2000,2001,i===24?1989:1998,i===24?1990:2000]);
+  const ctx={symbols:[s],positions:[],equityUsd:54,nowMs:T+31000,cartridge:{allocationUsd:54,params:{targetVolPct:12.5}},
+    bars1d:{[s]:bars},quotes:{[s]:{bid:1989.9,ask:1990,ts:T+30900}},localRisk:{[s]:{knn:2,base:1,show:true}},
+    specs:{[s]:{state:'live',ctValCcy:'base',ctVal:.01,ctMult:1,lotSz:.01,minSz:.01}}};
+  const normal=decide(ctx,[],false)[0].targetContracts;
+  const half=decide(ctx,[],true)[0].targetContracts;
+  assert.ok(normal<0&&half<0&&Math.abs(half-normal/2)<.01);
+  ctx.localRisk[s].show=false;assert.equal(decide(ctx,[],true)[0].targetContracts,normal);
+  ctx.quotes[s].ask=2010;assert.equal(decide(ctx,[],false).length,0);
 });

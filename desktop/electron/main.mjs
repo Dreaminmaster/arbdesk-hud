@@ -268,6 +268,7 @@ app.on('before-quit',(e)=>{
 let trader,broker;
 function stopTrading(why){
   broker?.pause(why);
+  if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('orders:light',false);
 }
 async function openOrders(event){
   if(event.sender!==mainWindow?.webContents)return;
@@ -292,7 +293,9 @@ ipcMain.handle('orders:control',async(event,action,d)=>{
     return broker.status();
   }
   if(!['status','arm','connect','refresh','pause','close','ack'].includes(action))throw Error('未知操作');
-  return broker.run(action,d);
+  const result=await broker.run(action,d);
+  if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('orders:light',result.env==='live'&&result.armed);
+  return result;
 });
 setInterval(()=>{if(trader&&broker?.armed&&!broker.busy)void broker.run('refresh')},20000).unref();
 app.whenReady().then(()=>powerMonitor.on('suspend',()=>stopTrading('电脑休眠，已暂停。请重新核对')));

@@ -26,7 +26,7 @@ export class Broker {
   status(){
     return {env:this.env,uid:this.uid,armed:this.armed,busy:this.busy,msg:this.msg,eq:this.eq,free:this.free,
       checked:this.checked,dayChange:this.b&&this.eq!=null?this.eq-this.b.start:null,plan:this.plan,limit:this.limit,
-      positions:this.positions,orders:this.b?.fills.slice(-8).reverse(),pending:this.b?.pending?.body.clOrdId,signal:this.signal};
+      details:this.details,positions:this.positions,orders:this.b?.fills.slice(-8).reverse(),pending:this.b?.pending?.body.clOrdId,signal:this.signal};
   }
   async run(action,d={}){
     if(action==='pause'){this.pause();return this.status()}
@@ -42,7 +42,7 @@ export class Broker {
         const api=this.make(d),cfg=one(await api('account/config'));
         check(/^\d+$/.test(cfg.uid)&&cfg.posMode==='net_mode','请使用 OKX 单向持仓模式');
         const perms=String(cfg.perm).split(',').map(x=>x.trim());
-        check(perms.includes('trade')&&!perms.includes('withdraw'),'API 需要交易权限，禁止提现权限');
+        check(perms.includes('trade')&&perms.every(p=>['read_only','trade'].includes(p)),'API 需要交易权限，禁止提现权限');
         const file=join(this.dir,'orders-'+d.env+'-'+cfg.uid+'.json');
         const b=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):
           {positions:{},fills:[],realizedPnlUsd:0,stops:{},day:null};
@@ -71,9 +71,11 @@ export class Broker {
         if(row&&this.epoch===epoch){
           await this.order(row,epoch,closing);
           await this.inspect();
+          check(!this.b.review,this.b.review);
+          check(closing||!row.targetContracts||this.b.positions[row.symbol],'未核实新仓，请核对交易所');
         }
       }
-      if(this.epoch!==epoch)return this.status();
+      if(this.epoch!==epoch)return {...this.status(),busy:false};
       this.msg=this.armed?'自动委托已开启，每 20 秒检查一次':closing?'请核对剩余仓位和止损单':'已连接，自动委托暂停';
     }catch(e){
       this.pause((this.b?.pending?'委托待核对，禁止重发。':'')+e.message);
@@ -94,7 +96,7 @@ export class Broker {
     throw Error('订单尚未完成，检查成交和止损');
   }
   async inspect(closing=false){
-    this.checked=null;
+    this.checked=null;this.details=[];this.signal=null;
     await this.reconcile();
     const api=this.api,b=this.b;
     const [bal,all,orders,stops,lever]=await Promise.all([
@@ -140,12 +142,26 @@ export class Broker {
     check(used.size===stops.length,'请先核对 OKX 遗留或外部条件单');
     for(const s of symbols)check(lever.some(x=>x.instId===s&&x.mgnMode==='isolated'&&+x.lever===1),'请在 OKX 将 BTC 和 ETH 永续逐仓杠杆均设为 1 倍');
     check(!pos.length||b.plan===this.plan&&b.limit===this.limit,'有仓位，请按原策略和预算连接 '+b.plan+' / '+b.limit);
+    // Let the exchange publish its confirmed candle before computing a new daily signal.
+    if(Date.now()%86400000<30000){
+      this.targets=[];this.checked=Date.now();
+      this.signal='等待 UTC 新日线确认，暂不发单';
+      return;
+    }
     await this.feed.step();
     const m=this.feed.marketSnapshot();
     const positions=Object.entries(b.positions).map(([symbol,p])=>({symbol,...p}));
-    const rows=decide({...m,symbols,localRisk:m.risk,nowMs:Date.now(),equityUsd:Math.min(this.eq,this.limit),
+    const rows=decide({...m,symbols,report:(symbol,text)=>this.details.push(symbol.slice(0,3)+' · '+text),localRisk:m.risk,nowMs:Date.now(),equityUsd:Math.min(this.eq,this.limit),
       positions,cartridge:{kind:'custom',mode:'live',allocationUsd:this.limit,risk:{stopLossPct:5},params:{targetVolPct:12.5}}},b.fills,this.plan==='v5');
-    this.targets=rows.filter(t=>!t.targetContracts||!b.positions[t.symbol]);
+    this.targets=rows.filter(t=>{
+      if(!t.targetContracts)return true;
+      if(b.positions[t.symbol])return false;
+      const spec=m.specs[t.symbol],q=m.quotes[t.symbol];
+      const size=Math.abs(t.targetContracts)*q.ask*spec.ctMult*spec.ctVal;
+      if(size>this.free*.9){this.details.push(t.symbol+' · 可用余额不足');return false}
+      this.details.push(t.symbol+' · 估计名义金额 '+size.toFixed(2)+' U，按单边 8 基点估算往返成本 '+(size*.0016).toFixed(4)+' U，未含资金费');
+      return true;
+    });
     if(this.eq<=b.start-this.limit*.03){b.blocked=b.day;this.save()}
     this.targets.sort((a,b)=>Number(a.targetContracts!==0)-Number(b.targetContracts!==0));
     this.locked=b.blocked===b.day;

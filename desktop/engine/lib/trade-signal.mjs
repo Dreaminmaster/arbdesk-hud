@@ -36,6 +36,7 @@ export function decide(ctx,fills,USE_MODEL=false){
  const rows=[],fresh=s=>{const q=ctx.quotes[s];return q&&q.bid>0&&q.ask>=q.bid&&Number.isFinite(q.ask)&&Number.isFinite(q.ts)&&now-q.ts<=45000&&q.ts<=now+5000};
 
  const budget=Math.min(54,+cart.allocationUsd,+ctx.equityUsd);
+ const report=(symbol,reason)=>ctx.report?.(symbol,reason);
  const ready=symbols.every(s=>fresh(s)&&valid(ctx.bars1d[s],day));
  for(const s of symbols){
   if(!fresh(s))continue;
@@ -52,11 +53,10 @@ export function decide(ctx,fills,USE_MODEL=false){
    if(day>entry&&exitSignal(a,dir,entry)){target(0,'10 日通道或 3 ATR 退出');continue}
    target(p.qty,'维持持仓');continue;
   }
-  if(!ready||!(budget>0)||!Number.isFinite(budget)||now-day>3600000||last?.ts>=day)continue;
-  if(waiting(a,last))continue;
-  const dir=direction(a);if(!dir)continue;
+  if(!ready||!(budget>0)||!Number.isFinite(budget)){report(s,'等待有效行情或预算');continue}
+  const dir=direction(a);
   const mid=(q.bid+q.ask)/2;
-  if((q.ask-q.bid)/mid>0.0005||Math.abs(mid/a.at(-1)[4]-1)>0.01)continue;
+
   const spec=ctx.specs[s];
   if(!spec||spec.state!=='live'||!spec.ctValCcy)continue;
   const mult=spec.ctVal*spec.ctMult,lot=spec.lotSz;
@@ -65,7 +65,16 @@ export function decide(ctx,fills,USE_MODEL=false){
   const cut=USE_MODEL&&risk?.show&&risk.knn>1.5*risk.base;
   const weight=Math.min(0.35,cart.params.targetVolPct/100/Math.sqrt(6)/vol(a));
   const qty=Math.floor(budget*weight*(cut ? 0.5 : 1)/(q.ask*mult*lot)+1e-10)*lot;
-  if(qty>=spec.minSz)target(dir*Number(qty.toFixed(10)),cut?'模型提示高波动，减半新仓':dir===1?'20 日向上突破':'20 日向下突破');
+  const minimum=spec.minSz*mult*q.ask;
+  const amount=budget*weight*(cut?0.5:1);
+  const blocked=last?.ts>=day?'当天已有成交':waiting(a,last)?'止损后等待原趋势结束':
+    !dir?'日线未突破':now-day>=3600000?'已过 UTC 首小时':
+    (q.ask-q.bid)/mid>0.0005?'买卖价差超过 0.05%':
+    Math.abs(mid/a.at(-1)[4]-1)>0.01?'距收盘价超过 1%':
+    qty<spec.minSz?'低于最小下单量':null;
+  const reason=blocked||(dir>0?'向上突破':'向下突破');
+  report(s,reason+' · '+(cut?'AI 减半后':'')+'预算 '+amount.toFixed(2)+' U / 最低 '+minimum.toFixed(2)+' U');
+  if(!blocked)target(dir*Number(qty.toFixed(10)),cut?'模型提示高波动，减半新仓':dir===1?'20 日向上突破':'20 日向下突破');
  }
  return rows;
 }

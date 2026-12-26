@@ -9,7 +9,9 @@ function render(x){
   show('account',linked?'UID '+x.uid+'　'+x.plan.toUpperCase()+'　'+x.limit+' USDT':'账户检查');
   for(const k of ['eq','free'])show(k,fmt(x[k]));
   show('day',fmt(x.dayChange));show('msg',x.msg);show('signal',x.signal||'');
+  show('details',(x.details||[]).join('\n'));
   show('ts',(x.pending?'待核订单 '+x.pending+'　':'')+(x.checked?'检查于 '+new Date(x.checked).toLocaleString():'未完成核对'));
+  $('close').disabled||=!x.positions?.length;
   show('positions',x.positions?.map(p=>p.instId+'　'+p.qty+' 张　均价 '+p.avg+'　浮盈亏 '+p.upl+'　止损 '+(p.stop||'未确认')).join('\n')||(x.checked?'空仓':'等待核对'));
   show('fills',x.orders?.map(f=>new Date(f.ts).toLocaleString()+' '+f.symbol+' '+f.qty+' 张 '+(f.px?'@ '+f.px+' 手续费 '+f.feeUsd:'')+' '+f.reason+' '+f.state).join('\n')||'无');
   for(const k of ['env','limit','plan','key','secret','phrase','connect'])$(k).disabled=linked||x.busy;

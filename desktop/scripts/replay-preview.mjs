@@ -14,6 +14,8 @@ import {localRisk} from '../engine/lib/local-risk.mjs';
 const base=process.argv[2],D=86400000,H=D/6,S=['BTC-USDT-SWAP','ETH-USDT-SWAP'];
 const map=fn=>Object.fromEntries(S.map(s=>[s,fn(s)]));
 const specs=map(s=>({ctVal:s===S[0]?.01:.1,ctMult:1,lotSz:.01,minSz:.01,state:'live',ctValCcy:s.slice(0,3)}));
+const budget=Number(process.env.REPLAY_USDT||54);
+assert.ok(budget>0&&budget<=54);
 const original=Date.now;
 for(const src of ['data','okx']){
   const b=map(s=>JSON.parse(readFileSync(join(base,src,s.slice(0,3)+'.json'))));
@@ -27,11 +29,12 @@ for(const src of ['data','okx']){
       initPreview(dir);
       const manager=new CartridgeManager({dataDir:dir});
       for(const c of manager.list())manager.update(c.id,{enabled:c.id===id});
+      manager.update(id,{allocationUsd:budget});
       const cart=manager.get(id);
       manager.list=()=>[cart];
       if(process.argv.includes('--trade'))manager.loadEvaluate=async()=>ctx=>decide({...ctx,symbols:S},ctx.fills,id==='v5-adaptive');
       const rt=new CartridgeRuntime({dataDir:dir,preview:true,manager,
-        getAccountEquity:()=>Math.max(0,Math.min(54,54+(book.netPnlUsd||0)))});
+        getAccountEquity:()=>Math.max(0,Math.min(budget,budget+(book.netPnlUsd||0)))});
       const book=rt.books.get(id);
       rt.persistBook=()=>{};
       let now=from,dd=0,quotes={},bars1d={},risk={},cutDays=0,fees=0;
@@ -101,7 +104,7 @@ for(const src of ['data','okx']){
       closed.sort((a,b)=>b-a);
       const sum=xs=>xs.reduce((x,y)=>x+y,0);
       assert.ok(Math.abs(sum(closed)-book.netPnlUsd)<1e-7);
-      console.log(JSON.stringify({src,id,bp,byYear,n:closed.length,net:book.netPnlUsd,dd,withoutTop3:sum(closed.slice(3)),fees,funding:book.fundingUsd,cutDays,cuts:book.fills.filter(f=>f.reason.includes('减半')).length}));
+      console.log(JSON.stringify({src,id,bp,budget,byYear,n:closed.length,net:book.netPnlUsd,dd,withoutTop3:sum(closed.slice(3)),fees,funding:book.fundingUsd,cutDays,cuts:book.fills.filter(f=>f.reason.includes('减半')).length}));
     }finally{Date.now=original;rmSync(dir,{recursive:true,force:true})}
   }
 }
