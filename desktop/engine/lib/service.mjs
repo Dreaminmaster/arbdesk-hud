@@ -1,3 +1,7 @@
+import {initPreview,backupSettings,PreviewFeed,mergeMarket,notes,portfolio} from './preview.mjs';
+import {labUi} from './lab-ui.mjs';
+import {explain} from './local-risk.mjs';
+import {LabFeed,LabMarket} from './lab-feed.mjs';
 import {createServer} from 'node:http';
 import {randomBytes} from 'node:crypto';
 import {readFileSync,existsSync} from 'node:fs';
@@ -16,7 +20,7 @@ import {createTelemetryPusher} from './telemetry.mjs';
 import {buildPnlHistory} from './history.mjs';
 import {loadCandles,normalizeSymbol} from './candles.mjs';
 import {ensureDataDir,ensureStrategiesDir,resolveDataDir} from './paths.mjs';
-import {V2PaperRuntime} from './v2-paper-runtime.mjs';
+import {V2PaperRuntime,v2PnlPayload} from './v2-paper-runtime.mjs';
 import {CartridgeManager} from './cartridges.mjs';
 import {CartridgeRuntime,v2ParamsFromCartridges} from './cartridge-runtime.mjs';
 import {computeAccountEquity} from './allocator.mjs';
@@ -91,12 +95,62 @@ export class Desk {
     this.cartridgeRuntime=null;
     this.liveProtection=new LiveProtectionSession();
     this.mockOkxTransport=null;
+    this.preview=process.env.ARBDESK_PREVIEW==='1';
+    this.lab=!this.preview&&process.env.ARBDESK_PAPER_LAB==='1';
+    this.switching=false;
+  }
+  market(){
+    const base=this.v2Paper?.market()||{};
+    return this.fast?mergeMarket(base,this.fast.market()):base;
+  }
+  previewStatus(){
+    const raw=this.fast?.status()||{};
+    const p=portfolio(this.cartridgeRuntime?.books||new Map(),this.market());
+    const series=this.previewSeries||[];
+    const now=Date.now();
+    if(raw.ready&&!raw.lastError&&(!series.length||now-series.at(-1).tsMs>=60000||p.trades!==series.at(-1).trades)){
+      const {fees,realized,unrealized,funding,trades}=p;
+      const time=Math.floor(now/1000);
+      if(series.at(-1)?.time===time)series.pop();
+      series.push({time,tsMs:now,fees,realized,unrealized,funding,trades,equity:p.blended.equity,pnlUsd:p.blended.pnlUsd});
+      this.previewSeries=series.slice(-4000);
+      this.db.preference('previewSeries',this.previewSeries);
+    }
+    return {...raw,...p,capital:54,mode:'paper',equityHistory:this.previewSeries||[]};
   }
   v2Status(){
-    return this.v2Paper?this.v2Paper.status():null;
+    if(this.preview)return this.previewStatus();
+    const raw=this.v2Paper?.status()||null;
+    const b=this.lab&&this.cartridgeRuntime?.books.get('v3-btc-eth');
+    if(!raw||!b)return raw;
+    const openPositions=Object.entries(b.positions).map(([symbol,p])=>({symbol,sleeve:'V3',side:p.qty>0?'long':'short',
+      contractValue:symbol==='BTC-USDT-SWAP'?.01:.1,qty:p.qty,avgPx:p.avg,markPx:p.markPx,unrealPnlUsd:p.unrealUsd,stopTriggerPx:p.avg*(p.qty>0?0.95:1.05)}));
+    return {...raw,mode:'paper',capital:b.startEquity,equityHistory:b.series||[],pnlCandles:[],openPositions,
+      pairs:{},sleeves:{},bBreakouts:[],blended:{equity:b.equityUsd,pnlUsd:b.netPnlUsd,
+      pnlPct:b.startEquity?b.netPnlUsd/b.startEquity*100:0,grossUsd:b.grossUsd||0,maxDrawdownPct:Math.max(b.drawdownPct||0,b.maxDd||0)}};
+
   }
   pnlPayload(tf='1h'){
     const v2=this.v2Status();
+    if(this.preview){
+      const payload=v2PnlPayload(v2,tf);
+      for(const k of ['fees','funding','realized','unrealized','trades'])payload.summary[k]=v2[k];
+      const points=new Map(v2.equityHistory.map(r=>[r.time,r]));
+      for(const row of payload.series){
+        const r=points.get(row.time)||v2.equityHistory[0];
+        if(r)for(const k of ['fees','funding','realized','unrealized'])row[k]=r[k];
+      }
+      return payload;
+    }
+    if(this.lab&&v2){
+      const b=this.cartridgeRuntime?.books.get('v3-btc-eth'),payload=v2PnlPayload(v2,tf);
+      if(b){
+        Object.assign(payload.summary,{realized:b.realizedPnlUsd,unrealized:b.unrealUsd,fees:b.feesUsd||0,funding:b.fundingUsd||0,trades:b.fills.length});
+        const byTs=new Map((b.series||[]).map(r=>[r.time,r]));
+        for(const pt of payload.series){const x=byTs.get(pt.time);if(x)Object.assign(pt,{realized:x.realized,unrealized:x.unrealized,funding:x.funding,fees:x.fees})}
+      }
+      return payload;
+    }
     if(this.engine?.c?.mode==='paper'&&v2?.ready&&Array.isArray(v2.equityHistory)&&v2.equityHistory.length){
       return this.v2Paper.pnl(tf);
     }
@@ -140,6 +194,8 @@ export class Desk {
     return sum;
   }
   accountEquityUsd(){
+    if(this.preview)return Math.max(0,Math.min(54,54+[...(this.cartridgeRuntime?.books?.values()||[])].reduce((v,b)=>v+(b.netPnlUsd||0),0)));
+    if(this.lab)return 54;
     const snap=this.engine?.snapshot?.()||{};
     const v2=this.v2Status();
     const paperEquity=Number(v2?.blended?.equity??v2?.capital);
@@ -191,6 +247,14 @@ export class Desk {
     if(!this.engine)return;
     const funding=this.cartridges?.exists('v1-funding-arb')?this.cartridges.get('v1-funding-arb'):null;
     this.engine.liveProtection=this.liveProtection;
+    if(funding){
+      this.engine.c.fundingPolicy={
+        enabled:!!funding.enabled&&(!this.engine.live||funding.mode==='live'),
+        hours:Number(funding.params.holdHours),minAprPct:Number(funding.params.minAprPct),
+        size:Math.min(Number(funding.params.maxExposureUsd),Number(funding.allocationUsd))
+      };
+    }
+    if(this.preview&&funding?.enabled)this.engine.feed.enable?.();
     this.engine.onProtectionReconcile=async(reason)=>this.reconcileProtection(reason);
     this.engine.exec.protection=this.liveProtection;
     this.engine.exec.cartridgeRisk=funding?.risk||{nativeStopLoss:true,stopLossPct:2};
@@ -223,25 +287,48 @@ export class Desk {
       this.cartridges.liveMode=liveMode;
       this.cartridges.seed(liveMode);
     }
+    if(this.lab){
+      this.cartridges.updateAllocatorSettings({reserveBufferPct:0,idleCapitalSharing:false,drawdownThrottle:true});
+      for(const c of this.cartridges.list())if(c.id!=='v3-btc-eth'&&c.enabled)this.cartridges.update(c.id,{enabled:false,mode:'paper'});
+    }
+    if(this.preview&&this.cartridges.list().some(c=>c.mode!=='paper'))throw problem('发现非模拟配置，请还原预览目录');
     if(!this.cartridgeRuntime){
       this.cartridgeRuntime=new CartridgeRuntime({
+        preview:this.preview,
         dataDir,
         manager:this.cartridges,
         protection:this.liveProtection,
-        getMarket:()=>this.v2Paper?.market?.()||{quotes:{},bars4h:{},bars1d:{},specs:{}},
-        getV2:()=>this.v2Status(),
+        getMarket:()=>this.market(),
+        getV2:()=>this.v2Paper?.status()||null,
         getV1Positions:()=>this.engine?.db?.positions(this.engine.scope)||[],
         getEngineMode:()=>this.engine?.c?.mode||'paper',
+        canExecute:()=>{
+          const e=this.engine;
+          return !!e?.running&&!!e.ready&&!e.stopped&&!e.breaker&&!e.recovering&&!this.switching&&
+            (!this.lab||(this.v2Paper?.hud&&this.v2Paper.active&&!this.v2Paper.lastError))&&
+            (!e.live||(!this.lab&&!e.exec.busy&&!e.exec.locked()&&e.link!=='down'&&
+              this.v2Paper?.active&&this.cartridgeRuntime?.lastReconcile?.ok===true));
+        },
+        onReview:reason=>{if(this.engine?.live&&!this.engine.breaker)this.engine.tripBreaker('磁带待核对 '+reason)},
+        fundingHistory:s=>this.v2Paper.client.getFundingHistory(s,400),
         getLiveClient:()=>this.liveOkxClient(),
         getAccountEquity:()=>this.accountEquityUsd(),
         getAllocatorSettings:()=>this.cartridges?.allocatorSettings?.(),
       });
       await this.cartridgeRuntime.start();
     }
+    this.activateSignals();
     this.v2Paper?.applyCartridgeParams(v2ParamsFromCartridges(this.cartridges.list()));
     this.bindEngineProtection();
   }
+  activateSignals(){
+    if(!this.preview||!this.v2Paper||!this.cartridges)return;
+    const on=this.cartridges.list().some(c=>c.enabled&&['trend-1d','stat-arb'].includes(c.kind));
+    if(on&&this.v2Paper.stopped)void this.v2Paper.start();
+    this.v2Paper.setRunning(on&&this.engine.running);
+  }
   hotApplyCartridge(cart){
+    this.activateSignals();
     this.cartridgeRuntime?.hotApply(cart);
     this.v2Paper?.applyCartridgeParams(v2ParamsFromCartridges(this.cartridges?.list()||[]));
     this.bindEngineProtection();
@@ -252,6 +339,25 @@ export class Desk {
     snap.v2=v2;
     snap.cartridges=this.cartridgePayload();
     snap.allocator=this.allocatorSummary();
+    if(this.preview){
+      snap.preview=true;
+      snap.ready=!!v2?.ready&&!v2.lastError;snap.link=snap.ready?'up':'down';
+      snap.labNotes=notes(this.fast,this.accountEquityUsd());
+      snap.labRisk=this.fast?.market()?.risk||{};
+      snap.signalError=this.v2Paper?.active?(this.v2Paper.lastError||(!this.v2Paper.hud?'正在载入全市场行情':'')):'';
+    }
+    if(this.lab){
+      snap.rows=[];snap.positions=[];snap.routeCount=0;
+      snap.ready=!!v2?.ready&&!v2?.lastError;snap.link=snap.ready?'up':'down';
+      const book=this.cartridgeRuntime?.books.get('v3-btc-eth');
+      if(book)snap.wallets=[{key:'okx|paper',at:Date.now(),free:{USDT:Math.max(0,book.equityUsd-(book.grossUsd||0))}}];
+      const market=this.v2Paper?.market(),cart=snap.cartridges.find(c=>c.id==='v3-btc-eth');
+      const budget=Math.min(54,cart?.runtime?.effectiveAllocationUsd??54,book?.equityUsd??0);
+      snap.labNotes=!snap.ready||!market?.risk||Date.now()-v2.updatedMs>45000?
+        [v2?.lastError||'等待完整日线及最新报价'] :
+        Object.keys(market.risk).map(s=>explain(market,s,budget,market.risk[s]));
+      if(book?.fundingWarning)snap.labNotes.unshift(book.fundingWarning);
+    }
     if(this.engine?.c?.mode==='paper'&&v2?.ready&&v2.blended){
       snap.risk={
         ...snap.risk,
@@ -264,8 +370,11 @@ export class Desk {
   }
   async syncV2Paper(){
     if(!this.v2Paper){
-      this.v2Paper=new V2PaperRuntime({dataDir:ensureDataDir(resolveDataDir())});
-      await this.v2Paper.start();
+      this.v2Paper=new V2PaperRuntime({dataDir:ensureDataDir(resolveDataDir()),...(this.lab?{engineFactory:opts=>new LabMarket(opts)}:{})});
+      if(this.preview){
+        this.fast=new V2PaperRuntime({dataDir:resolveDataDir(),engineFactory:opts=>new LabMarket(opts)});
+        await this.fast.start();
+      }else await this.v2Paper.start();
     }
     this.v2Paper.setRunning(true);
     await this.ensureCartridges();
@@ -273,36 +382,73 @@ export class Desk {
   async boot(){
     const last=this.db.preference('last');
     let cfg=defaults,keys={};
-    if(last&&!this.disableAutostart){
+    if(this.lab){cfg={...defaults,mode:'paper',symbols:['BTC/USDT','ETH/USDT']};this.notice='V3 独立模拟环境 · 禁止实盘 · 请查看策略磁带的独立账本'}
+    if(this.preview){
+      const dir=ensureDataDir(resolveDataDir());
+      initPreview(dir);
+      if(process.env.ARBDESK_LEGACY_DIR)backupSettings(process.env.ARBDESK_LEGACY_DIR,dir);
+      this.previewSeries=this.db.preference('previewSeries')||[];
+      cfg={...defaults,mode:'paper',strategies:['funding'],symbols:['BTC/USDT','ETH/USDT','SOL/USDT']};
+      this.notice='V4 预览 · 独立模拟，不读取旧账户';
+    }
+    if(!this.preview&&!this.lab&&last&&!this.disableAutostart){
       try{
         if(last.mode==='live'){
           const vault=this.db.preference('vault');
-          if(vault){keys=unseal(vault);cfg=last}
+          if(vault)this.notice='检测到上次实盘，请先核对交易所持仓。已停止自动恢复实盘';
         }else cfg=last;
       }catch(e){this.notice=fault(e)}
     }
     try{await this.replace(config(cfg),credentials(cfg,keys))}
     catch(e){
+      if(this.lab||this.preview)throw e;
       this.notice='';
       await this.replace(config({...defaults,mode:'demo'}),{});
     }
-    this.pusher.start();
+    if(!this.preview&&!this.lab)this.pusher.start();
   }
   async replace(cfg,keys){
+    if(this.preview&&cfg.mode!=='paper')throw problem('预览版只支持模拟');
+    if(this.lab&&cfg.mode==='live')throw problem('隔离模拟环境禁止实盘');
+    if(this.engine?.live&&this.cartridgeRuntime&&
+       (Object.keys(this.cartridgeRuntime.localLivePositions()).length||[...this.cartridgeRuntime.books.values()].some(b=>b.pending||b.batch||b.review)))
+      throw problem('实盘磁带存在持仓或未决订单，先核对原账户');
+    if(this.cartridgeRuntime?.evaluating&&this.engine?.live)throw problem('等待策略本轮核对完成');
+    if(this.cartridgeRuntime)this.cartridgeRuntime.generation++;
+    this.switching=true;
+    try{return await this.replaceInner(cfg,keys)}finally{this.switching=false}
+  }
+  async replaceInner(cfg,keys){
     if(this.engine?.busy||this.engine?.exec.busy)throw problem('当前一笔交易正在核对，请稍后切换');
-    const next=this.make(this.db,cfg);
+    const next=this.preview?new Engine(this.db,cfg,{feedType:PreviewFeed}):this.lab?new Engine(this.db,cfg,{feedType:LabFeed}):this.make(this.db,cfg);
     const old=this.engine;
     if(old?.live&&cfg.mode!=='live'&&old.running&&(old.db.positions('live').length||old.exec.locked()))throw problem('实盘仍有持仓或待核记录。如要停止管理，请先暂停');
     if(old)old.running=false;
+    if(cfg.mode==='live')next.running=false;
+    if(this.preview){
+      next.preview=true;
+      next.running=this.db.preference('previewPaused')!==true;
+      next.c.fundingPolicy={enabled:false};
+    }
+    if(this.lab)next.labOnly=true;
     try{await next.start(keys)}
     catch(e){await next.close();if(old&&!old.stopped){old.running=false;this.notice='更换账户未完成，当前已暂停。'}throw e}
     if(old)await old.close();
     this.engine=next;this.keys=keys;
+    this.liveProtection=new LiveProtectionSession();
+    if(this.cartridgeRuntime){
+      this.cartridgeRuntime.protection=this.liveProtection;
+      this.cartridgeRuntime.lastReconcile=null;
+    }
     await this.syncV2Paper();
+    if(next.live){
+      this.notice='实盘已连接，自动执行已暂停。核对持仓后再恢复。';
+      if(!this.cartridgeRuntime.lastReconcile?.ok)await this.cartridgeRuntime.reconcile('switch');
+    }
   }
   meta(){
     const lastLive=this.db.preference('lastLive');
-    return {cfg:this.engine.c,defaults,strategies,library,venues:catalog(),notice:this.notice,canRemember,
+    return {preview:this.preview,cfg:this.engine.c,defaults,strategies,library,venues:catalog(),notice:this.notice,canRemember,
       connected:Object.keys(this.keys),remember:!!this.db.preference('vault'),auto:!!this.db.preference('auto'),
       lastLive,liveOpen:this.db.positions('live').length,livePending:this.db.pending('live').length,
       desktop:desktopStatus(this.db,{telemetry:this.pusher.state,hasTelemetryToken:!!this.telemetryToken}),
@@ -315,8 +461,42 @@ export class Desk {
   }
   async command(path,d) {
     const e=this.engine;
+    if(this.preview){
+      if(['/api/start','/api/desktop/settings','/api/forget'].includes(path))throw problem('预览版已隔离账户和实盘设置');
+      if(path==='/api/strategies/import'){
+        const obj=typeof d.content==='string'?JSON.parse(d.content):d.content;
+        const cart=obj.cartridge||obj;
+        if((d.scriptContent||obj.script||cart.entry)&&!d.trustedScript)throw problem('请先确认信任脚本来源');
+        cart.mode='paper';cart.enabled=false;d.content=JSON.stringify(obj);
+      }
+      if(path==='/api/strategies/update'){
+        const patch=d.patch||d;
+        if(patch.mode&&patch.mode!=='paper')throw problem('预览版禁止实盘');
+        const b=this.cartridgeRuntime.books.get(d.id);
+        if(patch.enabled===false&&Object.keys(b?.positions||{}).length)throw problem('仍有模拟持仓，请先点击模拟平仓');
+      }
+      if(path==='/api/strategies/flatten'){
+        await this.cartridgeRuntime.flattenPaper(d.id);return {ok:true};
+      }
+      if(path==='/api/strategies/delete'&&this.cartridgeRuntime.books.get(d.id)?.fills.length)
+        throw problem('有成交的磁带请停用保留，避免删除历史');
+      if(['/api/kill','/api/emergency-stop'].includes(path)){
+        this.db.preference('previewPaused',true);
+        this.cartridgeRuntime.generation++;e.setRunning(false);this.activateSignals();
+        return {ok:true,flagged:[],paused:true};
+      }
+    }
+    if(this.lab&&path==='/api/start')throw problem('此隔离环境仅限模拟，请用暂停和恢复按钮');
+    if(this.lab&&['/api/strategies/delete','/api/strategies/reset','/api/strategies/clone'].includes(path))
+      throw problem('隔离模拟环境使用固定磁带');
+    if(['/api/strategies/delete','/api/strategies/reset','/api/strategies/import'].includes(path)){
+      if(path.endsWith('/import')&&d.overwrite)throw problem('请先核对并移除旧策略，不允许覆盖账本');
+      const b=this.cartridgeRuntime?.books.get(d.id);
+      if(b&&(b.pending||b.review||b.batch||Object.keys(b.positions||{}).length))throw problem('存在未结持仓或委托，不能删除或重置');
+    }
     if(path==='/api/start'){
       const cfg=config(d.cfg);
+      if(this.lab&&cfg.mode==='live')throw problem('隔离模拟环境禁止实盘');
       const incoming={};
       const vault=cfg.mode==='live'&&d.useSaved===true?this.db.preference('vault'):null;
       const saved=vault?unseal(vault):{};
@@ -333,16 +513,33 @@ export class Desk {
         if(cfg.mode==='live')this.db.preference('lastLive',cfg);
         this.db.preference('vault',payload);this.db.preference('auto',save);
       });
-      this.notice='';return this.meta();
+      if(!cfg.mode||cfg.mode!=='live')this.notice='';return this.meta();
     }
     if(path==='/api/kill'||path==='/api/emergency-stop'){
       if(e.live)this.db.preference('auto',false);
+      if(this.cartridgeRuntime)this.cartridgeRuntime.generation++;
       this.v2Paper?.setRunning(false);
-      return await e.killSwitch();
+      const result=await e.killSwitch();
+      const outstanding=this.cartridgeRuntime?.localLivePositions()||{};
+      const review=[...this.cartridgeRuntime?.books||[]].filter(([,b])=>b.pending||b.batch||b.review).map(([id])=>id);
+      if(e.live&&(Object.keys(outstanding).length||review.length)){
+        result.ok=false;result.cartridgeReview={outstanding,review};
+        result.flagged.push(...new Set([...Object.keys(outstanding),...review]));
+        this.notice='独立策略仍可能持仓，请在交易所核对，不能视为全部平仓';
+        e.log('warn',this.notice);
+      }
+      return result;
     }
     if(path==='/api/pause'||path==='/api/resume'){
+      if(this.cartridgeRuntime)this.cartridgeRuntime.generation++;
+      if(path==='/api/resume'&&e.live){
+        if(this.cartridgeRuntime?.evaluating)throw problem('等待本轮核对完成');
+        await this.cartridgeRuntime.reconcile('resume');
+        if(!this.cartridgeRuntime.lastReconcile?.ok)throw problem('交易所对账未通过');
+      }
       e.setRunning(path==='/api/resume');
       this.v2Paper?.setRunning(true);
+      if(this.preview){this.db.preference('previewPaused',!e.running);this.activateSignals()}
       if(e.live)this.db.preference('auto',!!this.db.preference('vault')&&e.running);
     }else if(path==='/api/close'){e.requestClose(d.id)}
     else if(path==='/api/check'){await e.exec.recheck(d.id)}
@@ -370,10 +567,18 @@ export class Desk {
     }else if(path==='/api/strategies/update'){
       const id=d.id||d.cartridge?.id;
       const patch=d.patch&&typeof d.patch==='object'?d.patch:d;
+      const b=this.cartridgeRuntime?.books.get(id);
+      if(this.lab&&patch.mode==='live')throw problem('隔离模拟禁止切换实盘');
+      if(patch.mode&&patch.mode!==this.cartridges.get(id).mode&&(b?.pending||b?.review||b?.batch||Object.keys(b?.positions||{}).length))
+        throw problem('有持仓或挂起订单，禁止更改账本模式');
+      if(this.lab&&id==='v3-btc-eth'&&(patch.allocationMode==='percent'||Number(patch.allocationUsd)>54))throw problem('本次固定模拟预算上限为 54');
+      if(this.lab&&id!=='v3-btc-eth'&&patch.enabled)throw problem('此隔离环境只启用 V3');
+      if(this.lab)throw problem('本次实验锁定策略参数，请使用全局暂停和恢复');
       const saved=this.cartridges.update(id,patch);
       this.hotApplyCartridge(saved);
       return {ok:true,cartridge:{...saved,runtime:this.cartridgeRuntime?.runtime.get(saved.id)||null}};
     }else if(path==='/api/strategies/import'){
+      if(this.lab)throw problem('此隔离环境使用固定 V3 磁带');
       const saved=this.cartridges.importCartridge(d);
       return {ok:true,cartridge:saved};
     }else if(path==='/api/strategies/clone'){
@@ -402,7 +607,8 @@ export class Desk {
     const ext=extname(file).toLowerCase();
     const type=mime[ext];
     if(!type)return null;
-    const raw=readFileSync(file);
+    let raw=readFileSync(file);
+    if(this.lab&&(rel==='app.js'||rel==='index.html'))raw=labUi(rel,raw.toString('utf8'));
     if(path==='/'||path==='/index.html'){
       return {status:200,type,body:raw.toString('utf8').replaceAll('__SESSION__',this.token)};
     }
@@ -492,6 +698,7 @@ export class Desk {
     this.server.closeAllConnections();
     if(this.server.listening)await new Promise(r=>this.server.close(r));
     if(this.cartridgeRuntime){await this.cartridgeRuntime.stop();this.cartridgeRuntime=null}
+    if(this.fast)await this.fast.stop();
     if(this.v2Paper){await this.v2Paper.stop();this.v2Paper=null}
     await this.engine?.close();this.db.close();this.keys={};this.telemetryToken='';
   }

@@ -373,8 +373,37 @@ export class V2PaperEngine {
     };
   }
 
+  async refreshClosedBars(nowMs) {
+    const end=Math.floor(nowMs/H4_MS)*H4_MS;
+    if(this.latestCommon4hClose()===end&&SYMBOLS.every(s=>this.c4[s].every((r,i,a)=>!i||r[0]-a[i-1][0]===H4_MS)))return;
+    const queue=SYMBOLS.filter(s=>this.c4[s]?.at(-1)?.[0]!==end-H4_MS||
+      this.c4[s].some((r,i,a)=>i&&r[0]-a[i-1][0]!==H4_MS));
+    const staged={};
+    const work=async()=>{
+      while(queue.length){
+        const s=queue.shift(),old=this.c4[s]||[];
+        const gap=Math.ceil((end-(old.at(-1)?.[0]??0))/D1_MS);
+        const days=old.some((r,i,a)=>i&&r[0]-a[i-1][0]!==H4_MS)?this.warmupDays:Math.min(Math.max(2,gap+1),this.warmupDays);
+        const rows=await this.client.getCandles4h(s,days,nowMs);
+        const map=new Map();
+        for(const r of [...old,...rows]){
+          if(r[0]<end && r[0]>=end-this.warmupDays*D1_MS && r[0]%H4_MS===0 &&
+             r[3]>0 && r[2]>=Math.max(r[1],r[4]) && r[3]<=Math.min(r[1],r[4]))map.set(r[0],r);
+        }
+        const joined=[...map.values()].sort((x,y)=>x[0]-y[0]);
+        if(joined.at(-1)?.[0]!==end-H4_MS||joined.some((x,i)=>i&&x[0]-joined[i-1][0]!==H4_MS))
+          throw Error('尚未取得完整 4H K 线 '+s);
+        staged[s]=joined;
+      }
+    };
+    const results=await Promise.allSettled(Array.from({length:4},work));
+    const failed=results.find(r=>r.status==='rejected');if(failed)throw failed.reason;
+    Object.assign(this.c4,staged);
+  }
+
   async applyFundingIfNeeded(nowMs) {
-    const curSlot = Math.floor(nowMs / H8_MS) * H8_MS;
+    const curSlot = Math.floor(nowMs / 3600000) * 3600000;
+    const previous=this.state.last_funding_check_ms||this.state.created_ms;
     if (curSlot <= (this.state.last_funding_check_ms || 0)) return;
 
     const openSyms = new Set();
@@ -384,7 +413,7 @@ export class V2PaperEngine {
       }
     }
     for (const s of openSyms) {
-      const hist = await this.client.getFundingHistory(s, 10);
+      const hist = await this.client.getFundingHistory(s, 400);
       const q = this.quotes[s];
       if (!q) continue;
       const mid = (q.bid + q.ask) / 2;
@@ -395,7 +424,7 @@ export class V2PaperEngine {
         if (qty === 0) continue;
         for (const [ftStr, rate] of Object.entries(hist)) {
           const ft = Number(ftStr);
-          if (ft <= this.state.created_ms || ft > curSlot) continue;
+          if (ft <= Math.max(previous,this.state.created_ms) || ft > curSlot) continue;
           const doneKey = `${s}:${ft}`;
           if (bk.funding_done[doneKey]) continue;
           const payment = -qty * m * mid * rate;
@@ -528,6 +557,8 @@ export class V2PaperEngine {
       mode: "PAPER_ZERO_KEY_PUBLIC_OKX",
       updatedUtc: isoUtc(nowMs),
       updatedMs: nowMs,
+      currentBars:this.latestCommon4hClose()===Math.floor(nowMs/H4_MS)*H4_MS&&
+        this.latestCommon1dClose()===Math.floor(nowMs/D1_MS)*D1_MS,
       capital: this.capital,
       blended: {
         equity: roundDec(combinedEq, 4),
@@ -592,7 +623,9 @@ export class V2PaperEngine {
       await this.warmup(nowMs);
     }
 
+    await this.refreshClosedBars(nowMs);
     this.quotes = await this.client.getTickers(SYMBOLS);
+    if(SYMBOLS.some(s=>!(this.quotes[s]?.bid>0&&this.quotes[s]?.ask>=this.quotes[s]?.bid)))throw Error('不完整的公开盘口');
     await this.applyFundingIfNeeded(nowMs);
 
     const sink = (rec) => {

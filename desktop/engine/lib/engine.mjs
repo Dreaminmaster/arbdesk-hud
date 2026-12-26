@@ -45,7 +45,7 @@ export class Engine{
     this.log('info',({demo:'合成行情 · 模拟撮合',paper:'公开行情 · 模拟撮合',live:'真实账户 · 自动交易'})[this.c.mode]+' 启动');
     this.opening=this.feed.start(keys).then(async()=>{
       if(this.stopped)return;
-      if(this.c.mode!=='demo'){
+      if(!this.preview&&!this.labOnly&&this.c.mode!=='demo'){
         const until=Date.now()+10000;
         while(!this.stopped&&!this.feed.books.size&&Date.now()<until)await new Promise(r=>setTimeout(r,120));
         if(!this.feed.books.size)throw problem('行情未就绪');
@@ -278,11 +278,11 @@ export class Engine{
       if(c.mode!=='demo'&&!fresh.length){
         this.link='down';
         if(!this.staleSince)this.staleSince=now;
-        if(now-this.staleSince>4000)void this.recover('stale');
+        if(!this.preview&&now-this.staleSince>4000)void this.recover('stale');
         return;
       }
       this.staleSince=0;if(this.link!=='recovering')this.link=this.feed.link||'up';
-      if(!this.running||locked||!this.ready||this.recovering)return;
+      if(this.labOnly||!this.running||locked||!this.ready||this.recovering)return;
       const exit=this.exits.find(p=>p.signal?.reason&&now>=(this.retry.get(p.id)||0)&&!this.unavailable(p.signal.legs,true));
       let row=exit?{...exit,...exit.signal}:this.rows.find(r=>!r.blocked);
       if(!row)return;

@@ -95,7 +95,7 @@ export class LiveProtectionSession {
     });
   }
 
-  async reconcile({localPositions = this.localPositions, specs = {}, defaultEmergencyStopPct = 0.08} = {}) {
+  async reconcile({localPositions = this.localPositions, specs = {}, defaultEmergencyStopPct = 0.08, ownedOnly=false} = {}) {
     if (!this.client?.ready()) {
       this.status.lastReconcileAt = Date.now();
       return {healthy: true, skipped: true, ...this.snapshot()};
@@ -104,14 +104,22 @@ export class LiveProtectionSession {
       this.client.fetchSwapPositions(),
       this.client.fetchPendingAlgoOrders(),
     ]);
+    // An account can also contain manual positions and orders. Never claim those on restart.
+    if(ownedOnly){
+      for(const a of exchangePositions){
+        const own=localPositions[a.instId];
+        if(own&&(a.posSide&&a.posSide!=='net'||!Number.isFinite(Number(a.pos))||Math.abs(Number(a.pos)-own.qty)>1e-8))
+          throw Error('交易所持仓与本地归属不符，请手动核对 '+a.instId);
+      }
+    }
     const specMap = {...specs};
     for (const pos of exchangePositions) {
       if (pos?.instId && !specMap[pos.instId]) specMap[pos.instId] = this.client.specFor(pos.instId);
     }
     const recon = reconcilePositions({
       localPositions,
-      exchangePositions,
-      exchangeAlgoOrders,
+      exchangePositions:ownedOnly?exchangePositions.filter(x=>localPositions[x.instId]):exchangePositions,
+      exchangeAlgoOrders:ownedOnly?exchangeAlgoOrders.filter(x=>localPositions[x.instId]):exchangeAlgoOrders,
       specs: specMap,
       defaultEmergencyStopPct,
       tdMode: this.tdMode,
@@ -123,7 +131,7 @@ export class LiveProtectionSession {
       this.status.algoIds[order.body.instId] = submitted.algoId;
       repaired += 1;
     }
-    for (const row of recon.cancelAlgoOrders) {
+    for (const row of ownedOnly?[]:recon.cancelAlgoOrders) {
       if (row.algoId) await this.client.cancelAlgoOrder(row);
     }
 

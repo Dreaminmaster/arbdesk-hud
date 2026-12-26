@@ -16,10 +16,7 @@ import {
 const __dirname=dirname(fileURLToPath(import.meta.url));
 
 function dataDir(){
-  if(process.env.ARBDESK_DATA_DIR)return process.env.ARBDESK_DATA_DIR;
-  if(process.platform==='darwin')return join(homedir(),'Library','Application Support','ArbDesk');
-  if(process.platform==='win32')return join(process.env.APPDATA||join(homedir(),'AppData','Roaming'),'ArbDesk');
-  return join(homedir(),'.arbdesk');
+  return join(app.getPath('appData'),'ArbDesk Preview');
 }
 
 function resourceRoot(){
@@ -61,15 +58,16 @@ function logEngine(chunk){
 async function startEngine(){
   mkdirSync(dataDir(),{recursive:true});
   resolvedBundledEngineDir=bundledEngineDir();
-  resolvedActiveEngineDir=activeEngineDir();
+  resolvedActiveEngineDir=resolvedBundledEngineDir;
   const launch=resolveEngineLaunch({
     activeEngineDir:resolvedActiveEngineDir,
     bundledDir:resolvedBundledEngineDir,
     dataDir:dataDir(),
     uiDir:uiDir(),
-    port:process.env.ARBDESK_PORT||'0',
+    port:'0',
     execPath:process.execPath,
-    baseEnv:process.env,
+    baseEnv:{...process.env,ARBDESK_PREVIEW:'1',ARBDESK_LEGACY_DIR:join(app.getPath('appData'),'ArbDesk'),ARBDESK_PAPER_LAB:'0',
+      TELEMETRY_WRITE_TOKEN:'',TELEMETRY_URL:'',ARBDESK_PORT:'0'},
   });
   if(launch.defaultNode){
     if(!existsSync(launch.entry))throw new Error('engine missing: '+launch.entry);
@@ -115,7 +113,7 @@ function createWindow(){
     minWidth:1180,
     minHeight:760,
     backgroundColor:'#0b0e11',
-    title:'ArbDesk',
+    title:'ArbDesk Preview · 仅模拟',
     autoHideMenuBar:true,
     titleBarStyle:process.platform==='darwin'?'hiddenInset':'default',
     trafficLightPosition:{x:14,y:16},
@@ -154,34 +152,8 @@ async function engineApi(path,{method='GET',body}={}){
   return data;
 }
 
-async function restoreSavedLive(){
-  const saved=readSavedCredentials();
-  if(!saved)return;
-  const meta=await engineApi('/api/meta');
-  if(meta.cfg?.mode==='live'&&(meta.connected||[]).length)return;
-  const last=meta.lastLive;
-  if(!last||last.mode!=='live')return;
-  const keys={};
-  for(const venue of last.venues||['okx']){
-    if(saved[venue])keys[venue]=saved[venue];
-  }
-  if(!Object.keys(keys).length)return;
-  await engineApi('/api/start',{method:'POST',body:{cfg:last,keys,remember:true,useSaved:false}});
-}
-
 async function recoverEngine(){
   try{await engineApi('/api/recover',{method:'POST',body:{}})}catch{}
-}
-
-function readSavedCredentials(){
-  const file=credPath();
-  if(!existsSync(file)||!safeStorage.isEncryptionAvailable())return null;
-  try{
-    const buf=readFileSync(file);
-    return JSON.parse(safeStorage.decryptString(buf));
-  }catch{
-    return null;
-  }
 }
 
 const STRATEGY_FILE_MAX_BYTES=2*1024*1024;
@@ -249,24 +221,18 @@ ipcMain.handle('arbdesk:engine-info',async()=>{
   const active=resolvedActiveEngineDir||activeEngineDir();
   return engineInfo({activeEngineDir:active,bundledEngineDir:bundled,dataDir:dataDir()});
 });
-ipcMain.handle('arbdesk:save-credentials',async(_e,payload)=>{
-  if(!safeStorage.isEncryptionAvailable())throw new Error('本机无法加密保存');
-  mkdirSync(dataDir(),{recursive:true});
-  const encrypted=safeStorage.encryptString(JSON.stringify(payload||{}));
-  writeFileSync(credPath(),encrypted);
-  return {ok:true};
-});
-ipcMain.handle('arbdesk:load-credentials',async()=>readSavedCredentials());
-ipcMain.handle('arbdesk:clear-credentials',async()=>{
-  try{unlinkSync(credPath())}catch{}
-  return {ok:true};
-});
+ipcMain.handle('arbdesk:save-credentials',async()=>{throw Error('预览版不接收密钥')});
+ipcMain.handle('arbdesk:load-credentials',async()=>null);
+ipcMain.handle('arbdesk:clear-credentials',async()=>({ok:true}));
 
-app.setName('ArbDesk');
+app.setName('ArbDesk Preview');
+mkdirSync(dataDir(),{recursive:true});
+app.setPath('userData',dataDir());
+if(!app.requestSingleInstanceLock())app.exit(0);
 app.whenReady().then(async()=>{
   try{
     await startEngine();
-    try{await restoreSavedLive()}catch{}
+
     createWindow();
     powerMonitor.on('resume',()=>{void recoverEngine()});
     powerMonitor.on('unlock-screen',()=>{void recoverEngine()});

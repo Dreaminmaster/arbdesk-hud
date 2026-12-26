@@ -49,6 +49,7 @@ export class OkxLiveClient {
     if (this.transport?.fetchSwapPositions) return this.transport.fetchSwapPositions();
     if (!this.exchange) return [];
     const raw = await this.exchange.privateGetAccountPositions({instType: 'SWAP'});
+    if(String(raw?.code)!=='0'||!Array.isArray(raw.data))throw problem('交易所未返回有效持仓快照');
     return asArray(raw).map((row) => ({
       instId: row.instId,
       pos: row.pos,
@@ -66,6 +67,7 @@ export class OkxLiveClient {
       ordType: 'conditional',
       instType: 'SWAP',
     });
+    if(String(raw?.code)!=='0'||!Array.isArray(raw.data)||raw.data.length>=100)throw problem('止损单快照不完整');
     return asArray(raw).map((row) => ({
       instId: row.instId,
       algoId: row.algoId,
@@ -134,7 +136,11 @@ export function createMockOkxTransport(seed = {}) {
     nextOrd: 1,
   };
   return {
-    state,
+    state,fixture:true,
+    async fetchOrder({clOrdId}){
+      const x=state.submittedOrders.find(r=>r.clOrdId===clOrdId);
+      return x?{...x,state:'filled',accFillSz:x.sz,avgPx:String(seed.fillPx||x.px||x.attachAlgoOrds?.[0]?.slTriggerPx||1),fee:'0',feeCcy:'USDT'}:null;
+    },
     async fetchSwapPositions() {
       return state.positions.map((row) => ({...row}));
     },

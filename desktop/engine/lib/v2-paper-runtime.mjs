@@ -30,6 +30,7 @@ export function v2StatusFromHud(hud,{active=false,ready=false,lastError=null}={}
     mode:hud.mode,
     updatedUtc:hud.updatedUtc,
     updatedMs:hud.updatedMs,
+    currentBars:hud.currentBars===true,
     capital:hud.capital,
     blended:hud.blended,
     equityHistory:hud.equityHistory||[],
@@ -157,7 +158,8 @@ export class V2PaperRuntime {
     }
     this.stopped=false;
     this.active=true;
-    this.hud=this.loadPersistedStatus()||this.hud;
+    // Never route a previous process's HUD into the execution loop.
+    this.hud=null;
     this.engine=this.engineFactory({stateDir:this.stateDir,client:this.client});
     if(!this.looping)void this.loop();
   }

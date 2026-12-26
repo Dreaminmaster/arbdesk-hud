@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="arbdesk-session" content="__SESSION__" />
     <meta name="color-scheme" content="dark" />
-    <title>ArbDesk</title>
+    <title>ArbDesk Preview · 模拟</title>
     <link rel="icon" href="/mark.svg" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
@@ -14,12 +14,13 @@
       <header class="topbar">
         <div class="brand">
           <img src="/mark.svg" alt="" width="22" height="22" />
-          <div class="brand-name">ArbDesk</div>
+          <div class="brand-name">ArbDesk 4</div>
         </div>
         <nav class="nav-tabs">
           <button class="nav-item active" data-view="desk" type="button">交易工作台</button>
           <button class="nav-item" data-view="strategy" type="button">策略磁带</button>
-          <button class="nav-item" data-view="accounts" type="button">账户与配置</button>
+          <button class="nav-item" data-view="risk" type="button">本地 AI</button>
+          <button hidden class="nav-item" data-view="accounts" type="button">账户与配置</button>
         </nav>
         <div class="status-cluster">
           <span id="mode-badge" class="badge">未连接</span>
@@ -30,14 +31,14 @@
         <div class="topbar-spacer"></div>
         <div class="controls">
           <button id="btn-run" class="btn primary" type="button">启动</button>
-          <button id="btn-live" class="btn" type="button">实盘</button>
+          <button hidden id="btn-live" class="btn" type="button">实盘</button>
           <button id="btn-kill" class="btn danger" type="button">停止</button>
         </div>
       </header>
 
       <div class="kpi-strip">
         <div class="kpi">
-          <div class="kpi-label">可用余额</div>
+          <div class="kpi-label">模拟权益</div>
           <div class="kpi-value mono" id="kpi-balance">—</div>
         </div>
         <div class="kpi">
@@ -45,7 +46,7 @@
           <div class="kpi-value mono" id="kpi-exposure">—</div>
         </div>
         <div class="kpi">
-          <div class="kpi-label">净盈亏</div>
+          <div class="kpi-label">磁带净盈亏</div>
           <div class="kpi-value mono" id="kpi-pnl">—</div>
         </div>
         <div class="kpi">
@@ -285,7 +286,21 @@
             </div>
           </section>
 
-          <section id="view-accounts" class="view">
+          <section id="view-risk" class="view">
+            <div class="risk-lead">
+              <div><div class="risk-cap">ARBDESK &nbsp; / &nbsp; LOCAL &nbsp; 04</div>
+              <h2>波动风险与交易记录</h2></div>
+              <button class="btn" type="button" id="risk-deck">管理策略磁带 →</button>
+            </div>
+            <div id="risk-body"></div>
+            <div class="panel risk-help">
+              <h3>如何解读</h3>
+              <p>V4 使用日线突破规则。V5 只在本地模型最近 30 天的平均绝对误差比 20 日均值低超过 5%，且波动估计超过基准 1.5 倍时，才把新仓预算减半。模型估算次日绝对对数收益，不预测涨跌。</p>
+              <p>每个 UTC 日的首小时检查新仓。模拟买入用卖一价，卖出用买一价，单边手续费估计 0.07%。资金费按历史费率与近似价格估算。停机、断网、休眠或暂停期间不会执行本地止损。</p>
+              <p>权益按 54 USDT 加上各合约磁带的累计净盈亏计算。原有 V1 现期模拟记录单独在工作台显示，不合并计入合约权益。旧应用的策略配置备份位于预览版目录的 original-settings 文件夹，不复制密钥或脚本。</p>
+            </div>
+          </section>
+          <section id="view-accounts"  class="view">
             <div class="subtabs">
               <button class="subtab active" data-tab="venues" type="button">已连接交易所</button>
               <button class="subtab" data-tab="access" type="button">接入与凭证</button>

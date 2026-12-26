@@ -1,6 +1,6 @@
 {
   "name": "arbdesk-desktop",
-  "version": "1.0.0",
+  "version": "4.0.0-preview.1",
   "private": true,
   "description": "ArbDesk desktop trading workbench",
   "type": "module",
@@ -24,8 +24,8 @@
     "pack:win": "npm run engine:install && node scripts/vendor-charts.mjs && electron-builder --win portable nsis --x64"
   },
   "build": {
-    "appId": "app.arbdesk.desktop",
-    "productName": "ArbDesk",
+    "appId": "app.arbdesk.preview",
+    "productName": "ArbDesk Preview",
     "copyright": "ArbDesk",
     "asar": true,
     "npmRebuild": false,
@@ -78,7 +78,7 @@
     },
     "dmg": {
       "artifactName": "ArbDesk-arm64.dmg",
-      "title": "ArbDesk"
+      "title": "ArbDesk Preview"
     },
     "win": {
       "target": [

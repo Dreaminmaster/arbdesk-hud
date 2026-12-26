@@ -270,6 +270,7 @@ function setView(view) {
   document.querySelectorAll(".view").forEach((el) => el.classList.toggle("active", el.id === `view-${view}`));
   $("config-bar").classList.toggle("hidden", view !== "accounts");
   if (view === "strategy") renderStrategyDeck();
+  if (view === "risk") renderRisk();
   if (view === "accounts") renderAccounts();
 }
 
@@ -336,10 +337,10 @@ function renderV2PositionRow(p) {
   const selected = state.selectedId === `${p.sleeve}:${p.symbol}` ? " selected" : "";
   return `<tr data-kind="v2-position" data-id="${p.sleeve}:${p.symbol}" data-symbol="${symbol}" data-entry="${p.avgPx ?? ""}" class="${selected}">
         <td>${symbol}</td>
-        <td>${p.sleeve === "C" ? "Sleeve C 统计套利" : "Sleeve B 趋势"}</td>
+        <td>${state.snap?.preview ? esc(p.sleeve) : (p.sleeve === "C" ? "Sleeve C 统计套利" : "Sleeve B 趋势")}</td>
         <td>${p.side === "long" ? "多" : "空"} ${p.symbol || ""}</td>
         <td class="num">${qty(p.qty)}</td>
-        <td class="num">${num(Math.abs(+p.qty || 0) * (+p.avgPx || 0))} USDT</td>
+        <td class="num">${num(Math.abs(+p.qty || 0) * (+p.avgPx || 0) * (p.contractValue ?? 1))} USDT</td>
         <td class="num">${num(p.avgPx, 4)} / ${p.markPx == null ? "—" : num(p.markPx, 4)}</td>
         <td class="num">${p.stopTriggerPx == null ? "—" : num(p.stopTriggerPx, 4)}</td>
         <td class="num ${pnlClass(p.unrealPnlUsd)}">${p.unrealPnlUsd == null ? "—" : `${num(p.unrealPnlUsd, 4)} USDT`}</td>
@@ -394,6 +395,10 @@ function renderCartridgePositionRow(cart, p) {
 
 function renderPositions() {
   const liveDesk = deskMetrics?.isLiveDesk?.(state.snap, state.meta) || state.snap?.mode === "live";
+  if(state.snap?.preview){
+    const rows=[...(state.snap.v2?.openPositions||[]).map(renderV2PositionRow),...(state.snap.positions||[]).map(renderV1PositionRow)];
+    $("pos-count").textContent=String(rows.length);$("positions-body").innerHTML=rows.join("")||emptyRow(9,"无持仓");return;
+  }
   if (!liveDesk && state.snap?.v2?.ready) {
     const v2rows = state.snap.v2.openPositions || [];
     $("pos-count").textContent = String(v2rows.length);
@@ -799,6 +804,30 @@ async function refreshStrategies() {
   applyDeckPayload(synthesizeFallbackDeck(), "fallback");
 }
 
+$("risk-deck").addEventListener("click",()=>setView("strategy"));
+function renderRisk(){
+  const snap=state.snap||{},cards=loadedCartridges(),body=$("risk-body");
+  const rows=cards.flatMap(c=>(runtimeOf(c).fills||[]).map(f=>({...f,id:c.id}))).sort((a,b)=>b.ts-a.ts).slice(0,20);
+  const signals=(snap.labNotes||[]).map((line,i)=>{
+    const coin=["BTC","ETH"][i],r=snap.labRisk?.[coin+"-USDT-SWAP"];
+    if(!r||!snap.ready)return '<article class="panel risk-tile">'+esc(line)+'</article>';
+    const cut=r.show&&r.knn>1.5*r.base;
+    return `<article class="panel risk-tile"><div class="risk-top"><strong>${coin} / USDT</strong>
+      <span class="badge paper">${!r.show?"沿用规则":cut?"V5 新仓减半":"V5 维持预算"}</span></div>
+      <div class="risk-forecast">${r.show?num(r.knn,2)+"%":"—"} <small>次日波动估计</small></div>
+      <div class="risk-compare">近 30 天平均绝对误差 &nbsp; 模型 ${num(r.mae,2)} · 基准 ${num(r.baseMae,2)} 个百分点</div>
+      <div class="risk-msg">${esc(line.split(" ｜ ")[0])} · V4 默认参数参考</div></article>`;
+  }).join("");
+  const summary=cards.map(c=>{
+    const r=runtimeOf(c);
+    return `<tr><td>${esc(c.name)}</td><td>${c.enabled?esc(r.status||"等待"):"停用"}</td><td>${num(r.effectiveAllocationUsd||0,2)}</td><td>${num(r.feesUsd||0,5)}</td><td>${num(r.fundingUsd||0,5)}</td><td class="${pnlClass(r.netPnlUsd)}">${num(r.netPnlUsd||0,5)}</td><td>${esc(r.lastError||"—")}</td></tr>`;
+  }).join("");
+  const trades=rows.map(f=>`<tr><td>${esc(new Date(f.ts).toLocaleString())}</td><td>${esc(f.id)}</td><td>${esc(f.symbol)}</td><td>${num(f.qty,4)}</td><td>${num(f.px,4)}</td><td>${num(f.feeUsd||0,5)}</td><td>${esc(f.reason||"—")}</td></tr>`).join("");
+  body.innerHTML=`<div class="risk-grid">${signals}</div>
+    <div class="panel risk-box"><h3>磁带账本 · USDT</h3><table><thead><tr><th>策略</th><th>状态</th><th>有效配额</th><th>手续费</th><th>资金费</th><th>净盈亏</th><th>最近异常</th></tr></thead><tbody>${summary}</tbody></table></div>
+    <div class="panel risk-box"><h3>最近 20 条合约模拟成交</h3><table><thead><tr><th>本地时间</th><th>磁带</th><th>合约</th><th>张数变动</th><th>成交价</th><th>手续费</th><th>原因</th></tr></thead><tbody>${trades||emptyRow(7,"暂无成交，等待满足条件")}</tbody></table></div>`;
+}
+
 function renderDeskCartridgePanel() {
   const root = $("v2-desk-panel");
   if (!root) return;
@@ -820,12 +849,16 @@ function renderDeskCartridgePanel() {
   }).join("") || `<span class="muted">暂无活跃磁带</span>`;
   root.innerHTML = `
     <div class="active-pills">${pills}</div>
+    <div class="desk-signal-block"><div class="risk-caption">V4 参考条件 · 54 USDT 上限</div>
+      ${(state.snap?.labNotes||[]).map(line=>'<div class="risk-msg">'+esc(line)+'</div>').join("")}
+      ${state.snap?.signalError?esc(state.snap.signalError):""}</div>
     <div class="desk-signal-block">${renderCartridgeSignals(selected, { compact: true })}</div>
   `;
 }
 
 function renderV2Panels() {
   renderDeskCartridgePanel();
+  if(state.view==="risk")renderRisk();
   if (state.view === "strategy") renderStrategyDeck();
 }
 
@@ -850,7 +883,7 @@ function cartridgeCardMarkup(cart) {
         <button class="toggle ${cart.enabled ? "on" : ""}" data-cart-enable="${esc(cart.id)}" type="button" aria-label="启用"><i></i></button>
         <div class="mode-switch">
           <button class="mode-opt paper ${mode === "paper" ? "on" : ""}" data-cart-mode="paper" data-cart-id="${esc(cart.id)}" type="button">模拟</button>
-          <button class="mode-opt live ${mode === "live" ? "on" : ""}" data-cart-mode="live" data-cart-id="${esc(cart.id)}" type="button">实盘</button>
+          <button hidden class="mode-opt live ${mode === "live" ? "on" : ""}" data-cart-mode="live" data-cart-id="${esc(cart.id)}" type="button">实盘</button>
         </div>
       </div>
     </div>
@@ -870,6 +903,7 @@ function cartridgeCardMarkup(cart) {
     </div>
     <div class="protect-row">${protectionMarkup(runtime)}</div>
     <div class="cart-actions">
+      ${runtime.openPositionsCount && cart.kind!=="funding-arb"?`<button class="btn danger" data-paper-flat="${esc(cart.id)}">模拟平仓并停用</button>`:""}
       <button class="btn ghost" data-cart-clone="${esc(cart.id)}" type="button">克隆</button>
       <button class="btn ghost" data-cart-export="${esc(cart.id)}" type="button">导出</button>
       ${resetOrDelete}
@@ -1112,6 +1146,10 @@ async function importCartridgePayload({ fileName, content }) {
         body.scriptFilename = parsed.scriptFilename || entryName || `${cart.id}.mjs`;
       }
     } catch {}
+  }
+  if(body.scriptContent||lower.endsWith('.mjs')||JSON.parse(body.content)?.cartridge?.entry||JSON.parse(body.content)?.entry){
+    if(!confirm("此磁带包含本机可执行代码，可访问本机文件与网络。确认已审查并信任来源？导入后默认停用。"))return;
+    body.trustedScript=true;
   }
   await api("/api/strategies/import", { method: "POST", body });
   await refreshStrategies();
@@ -1590,7 +1628,7 @@ async function boot() {
   setChartLegendLabels("market");
   await refreshMeta();
   applyCfgToForm(state.meta.cfg, state.meta.desktop?.settings);
-  if (desktop?.loadCredentials) {
+  if (!state.meta?.preview && desktop?.loadCredentials) {
     try {
       const saved = await desktop.loadCredentials();
       if (saved?.okx || saved?.[$("cfg-venue").value]) {
@@ -1604,7 +1642,7 @@ async function boot() {
       if (saved?.telemetryToken) $("cfg-telemetry-token").value = saved.telemetryToken;
     } catch {}
   }
-  if (state.meta?.lastLive?.mode === "live" && state.meta?.cfg?.mode !== "live" && $("cfg-key").value && $("cfg-secret").value) {
+  if (!state.meta?.preview && state.meta?.lastLive?.mode === "live" && state.meta?.cfg?.mode !== "live" && $("cfg-key").value && $("cfg-secret").value) {
     try {
       applyCfgToForm({ ...state.meta.lastLive, mode: "live" }, state.meta.desktop?.settings);
       $("cfg-remember").checked = true;
@@ -1662,7 +1700,7 @@ $("btn-csv").addEventListener("click", async () => {
 $("btn-run").addEventListener("click", async () => {
   try {
     if (state.snap?.running) await api("/api/pause", { method: "POST", body: {} });
-    else if (state.snap?.ready) await api("/api/resume", { method: "POST", body: {} });
+    else if (state.snap?.ready || state.snap?.preview) await api("/api/resume", { method: "POST", body: {} });
     else await startWithForm();
     await refreshState();
   } catch (e) { toast(e.message); }
@@ -1690,7 +1728,7 @@ $("btn-kill").addEventListener("click", async () => {
   try {
     await api("/api/kill", { method: "POST", body: {} });
     await refreshState();
-    toast("已紧急停止");
+    toast("已暂停。模拟持仓保留，暂停期间不执行止损");
   } catch (e) { toast(e.message); }
 });
 $("btn-apply").addEventListener("click", async () => {
@@ -1781,6 +1819,13 @@ document.body.addEventListener("click", async (ev) => {
   if (deskCart) {
     state.deskSignalId = deskCart;
     renderDeskCartridgePanel();
+    return;
+  }
+  const flat = ev.target.closest("[data-paper-flat]")?.dataset.paperFlat;
+  if(flat){
+    if(!confirm("按最新盘口模拟平仓并停用这张磁带？"))return;
+    try{await api("/api/strategies/flatten",{method:"POST",body:{id:flat}});await refreshState()}
+    catch(e){toast(e.message)}
     return;
   }
   const enableId = ev.target.closest("[data-cart-enable]")?.dataset.cartEnable;

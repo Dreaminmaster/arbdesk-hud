@@ -1,3 +1,5 @@
+import {intent,pollOrder,fresh,validSize,roundDown} from './verified-orders.mjs';
+import {sizeBuiltins} from './target-book.mjs';
 /**
  * Per-cartridge evaluation, isolated accounting, risk caps, and live execution.
  */
@@ -11,7 +13,7 @@ import {
   minContractNotionalUsd,
   quotePrice,
 } from './allocator.mjs';
-import {LiveProtectionSession, stopPriceFromPct} from './live-protection.mjs';
+import {LiveProtectionSession, stopPriceFromPct, localPositionsFromLedger} from './live-protection.mjs';
 import {OkxLiveClient, symbolToInstId} from './okx-live-client.mjs';
 import {PAIRS, SYMBOLS, pairKey} from './v2-strategies.mjs';
 
@@ -201,10 +203,9 @@ function builtinSignals(cartridge, ctx) {
       const row = pairs[key] || {};
       const z = row.z;
       signals.push({pair: key, z, dir: row.dir || 0, beta: row.beta ?? null});
-      if (z != null && Math.abs(z) >= zEntry) {
-        const dir = z > 0 ? -1 : 1;
-        targets.push({symbol: a, targetContracts: dir, reason: `${key} z=${z}`});
-        targets.push({symbol: b, targetContracts: -dir, reason: `${key} z=${z}`});
+      // Provisional targets indicate activity to the allocator. Execution uses the full V2 state.
+      if(row.dir&&row.qtyA&&row.qtyB){
+        targets.push({symbol:a,targetContracts:row.qtyA},{symbol:b,targetContracts:row.qtyB});
       }
     }
     return {signals, targets};
@@ -225,7 +226,7 @@ function builtinSignals(cartridge, ctx) {
       if (row.dir) {
         targets.push({
           symbol,
-          targetContracts: row.dir,
+          targetContracts: hud.openPositions?.find(p=>p.symbol===symbol&&p.sleeve==='B')?.qty??0,
           stopLossPx: row.stopTriggerPx ?? null,
           reason: `1d ${row.breakout || 'trend'}`,
         });
@@ -250,7 +251,11 @@ export class CartridgeRuntime {
     intervalMs = 5000,
     getMarket = () => ({}),
     getV2 = () => null,
+    preview=false,
     getV1Positions = () => [],
+    fundingHistory = null,
+    canExecute = () => true,
+    onReview = () => {},
     getEngineMode = () => 'paper',
     getLiveClient = () => null,
     getAccountEquity = null,
@@ -264,7 +269,12 @@ export class CartridgeRuntime {
     this.intervalMs = intervalMs;
     this.getMarket = getMarket;
     this.getV2 = getV2;
+    this.preview=preview;
     this.getV1Positions = getV1Positions;
+    this.fundingHistory=fundingHistory;
+    this.canExecute=()=>!this.reconciling&&canExecute();
+    this.onReview=onReview;
+    this.generation=0;
     this.getEngineMode = getEngineMode;
     this.getLiveClient = getLiveClient;
     this.getAccountEquity = getAccountEquity;
@@ -354,6 +364,9 @@ export class CartridgeRuntime {
 
   rebaseFlatBook(cart, allocationUsd) {
     const book = this.ensureBook(cart);
+    // The lab measures one fixed starting balance. A risk haircut is not a withdrawal.
+    if(cart.id==='v3-btc-eth'&&cart.mode==='paper')return book;
+    if(this.preview&&book.fills.length)return book;
     const nextAlloc = Number(allocationUsd);
     if (!Number.isFinite(nextAlloc) || nextAlloc < 0) return book;
     if (Object.keys(book.positions || {}).length > 0) return book;
@@ -392,7 +405,7 @@ export class CartridgeRuntime {
           this.books.set(cart.id, JSON.parse(readFileSync(path, 'utf8')));
           continue;
         } catch {
-          // Fall through to a fresh isolated book.
+          throw Error('策略账本无法读取，不允许重建空仓 '+cart.id);
         }
       }
       this.books.set(cart.id, emptyBook(cart.allocationUsd));
@@ -423,7 +436,7 @@ export class CartridgeRuntime {
     for (const [symbol, pos] of Object.entries(book.positions || {})) {
       if (!pos?.qty) continue;
       const px = markPrice(quotes[symbol], pos.qty > 0 ? 1 : -1) ?? pos.avg;
-      const spec = specs[symbol] || {ctVal: 1, ctMult: 1};
+      const spec = specs[symbol] || {ctVal: pos.contractValue||1, ctMult: 1};
       const mult = Number(spec.ctVal ?? 1) * Number(spec.ctMult ?? 1);
       pos.markPx = px;
       pos.unrealUsd = pos.qty * mult * (px - pos.avg);
@@ -469,9 +482,14 @@ export class CartridgeRuntime {
       const added = Math.abs(delta);
       avg = ((Math.abs(prev.qty) * (prev.avg || px)) + added * px) / Math.max(1e-12, Math.abs(nextQty) || added);
     }
+    if(prev.qty*nextQty<0)avg=px;
     applyRealizedPnl(book, prev, nextQty, px, mult);
+    const feeUsd=Math.abs(delta)*mult*px*0.0007;
+    book.costsIncluded=true;
+    book.realizedPnlUsd-=feeUsd;
+    book.feesUsd=(book.feesUsd||0)+feeUsd;
     if (Math.abs(nextQty) < 1e-12) delete book.positions[symbol];
-    else book.positions[symbol] = {qty: nextQty, avg, dir: nextQty > 0 ? 1 : -1};
+    else book.positions[symbol] = {qty: nextQty, avg, contractValue:mult, dir: nextQty > 0 ? 1 : -1};
     const fill = {
       ts: nowMs(),
       strategyId: cart.id,
@@ -480,7 +498,7 @@ export class CartridgeRuntime {
       px,
       notional: Math.abs(delta) * mult * px,
       reason: target.reason || '',
-      mode: 'paper',
+      feeUsd,mode: 'paper',
     };
     book.fills.push(fill);
     if (book.fills.length > 500) book.fills = book.fills.slice(-500);
@@ -489,8 +507,9 @@ export class CartridgeRuntime {
   }
 
   async liveFill(cart, target, quotes, specs) {
+    if(!this.canExecute()||cart.mode!=='live'||this.getEngineMode()!=='live')return null;
     const client = this.liveClient();
-    if (!client?.ready()) return null;
+    if(!client?.ready())throw Error('未连接交易账户');
     const symbol = target.symbol;
     if (this.protection.blocked(symbol) && Math.abs(Number(target.targetContracts) || 0) > 0) {
       const book = this.ensureBook(cart);
@@ -504,7 +523,12 @@ export class CartridgeRuntime {
     const prev = Number(book.positions[symbol]?.qty || 0);
     const delta = want - prev;
     if (Math.abs(delta) < 1e-12) return null;
+    if(book.pending||book.review)throw Error('有待核订单，禁止再次提交');
     const spec = specs[symbol] || client.specFor(symbol);
+    if(!validSize(Math.abs(delta),spec))throw Error('合约步长或最小数量错误');
+    if(prev*want<0)throw Error('请分开平仓和反向开仓');
+    if(!fresh(quotes[symbol])&& !client.transport?.fixture)throw Error('无最新报价');
+    if(Object.entries(this.localOwners()).some(([s,owners])=>s===symbol&&owners.some(i=>i!==cart.id)))throw Error('跨策略仓位冲突');
     const dir = delta > 0 ? 1 : -1;
     const quote = quotes[symbol];
     const px = dir === 1 ? Number(quote?.ask ?? quote?.last ?? 1) : Number(quote?.bid ?? quote?.last ?? 1);
@@ -522,49 +546,61 @@ export class CartridgeRuntime {
       sz: String(Math.abs(delta)),
       reduceOnly: want === 0 || Math.abs(want) < Math.abs(prev),
     };
-    if (cart.risk?.nativeStopLoss !== false && want !== 0) {
+    if (cart.risk?.nativeStopLoss !== false && want !== 0 && !body.reduceOnly) {
       body.attachAlgoOrds = this.protection.attachAlgoOrdsForEntry({
         dir: want > 0 ? 1 : -1,
         stopLossPx,
         spec,
       });
     }
-    const submitted = await client.submitOrder(body);
-    if (cart.risk?.nativeStopLoss !== false && want !== 0 && !submitted.algoId) {
-      const attached = await this.protection.attachStopLoss({
-        instId: symbol,
-        dir: want > 0 ? 1 : -1,
-        sz: Math.abs(want),
-        entryPx: px,
-        stopLossPx,
-        spec,
-        stopLossPct: cart.risk?.stopLossPct ?? 2,
-      });
-      submitted.algoId = attached.algoId;
-    }
-    const prevPos = book.positions[symbol] || {qty: prev, avg: px};
-    const specMult = Number(spec?.ctVal ?? 1) * Number(spec?.ctMult ?? 1);
-    applyRealizedPnl(book, prevPos, want, px, specMult);
-    if (Math.abs(want) < 1e-12) delete book.positions[symbol];
-    else book.positions[symbol] = {qty: want, avg: px, dir: want > 0 ? 1 : -1, algoId: submitted.algoId || null};
-    const fill = {
-      ts: nowMs(),
-      strategyId: cart.id,
-      symbol,
-      qty: delta,
-      px,
-      reason: target.reason || '',
-      mode: 'live',
-      ordId: submitted.ordId || null,
-      algoId: submitted.algoId || null,
-    };
-    book.fills.push(fill);
+    if(!this.canExecute()||this.getEngineMode()!=='live')return null;
+    if(this.submitting)throw Error('已有未完成的委托');
+    book.pending=intent(body,book.positions[symbol],spec,target.reason);
     this.persistBook(cart.id);
-    if (submitted.algoId) {
-      this.protection.status.algoIds[symbol] = submitted.algoId;
-      this.protection.status.nativeSlActive = true;
+    this.submitting=true;
+    try{
+      const accepted=await client.submitOrder(book.pending.body);
+      if(accepted.ordId)book.pending.ordId=accepted.ordId;
+      this.persistBook(cart.id);
+      const row=await pollOrder(book,cart.id,client,()=>this.persistBook(cart.id));
+      if(book.pending||book.review)throw Error('交易未全部完成 '+symbol);
+      if(want!==0&&cart.risk?.nativeStopLoss!==false){
+        const orders=await client.fetchPendingAlgoOrders();
+        const sl=orders.find(x=>x.instId===symbol&&x.side===(want>0?'sell':'buy')&&
+          ['true',true].includes(x.reduceOnly)&&x.state==='live'&&Number(x.slTriggerPx)>0&&Number(x.sz)>=Math.abs(want)-1e-9);
+        if(!sl){book.review='成交后未核实保护单，请检查 '+symbol;this.persistBook(cart.id);throw Error(book.review)}
+        this.protection.status.algoIds[symbol]=sl.algoId;
+        this.protection.status.nativeSlActive=true;
+      }
+      return book.fills.find(x=>x.ordId===row.ordId);
+    }catch(e){
+      if(!book.pending&&!book.review)book.review='委托需人工核对 '+symbol;
+      this.persistBook(cart.id);
+      this.onReview(e.message);
+      throw e;
+    }finally{this.submitting=false}
+  }
+
+  localOwners(){
+    const owners={};
+    for(const c of this.manager.list()){
+      if(c.mode!=='live')continue;
+      for(const [s,pos] of Object.entries(this.books.get(c.id)?.positions||{}))
+        if(pos.qty)(owners[s]??=[]).push(c.id);
     }
-    return fill;
+    return owners;
+  }
+  async checkPending(){
+    for(const [id,book] of this.books){
+      if(!book.pending)continue;
+      const client=this.liveClient();
+      if(!client?.ready())throw Error('存在未核实的订单');
+      await pollOrder(book,id,client,()=>this.persistBook(id));
+      if(book.pending)throw Error('订单仍在等待最终成交 '+id);
+      // A recovered order must not cause an automatic second leg, re-entry or direction change.
+      book.review=book.review||'重启后已更新成交，请核验仓位与保护单';
+      this.persistBook(id);
+    }
   }
 
   liveClient() {
@@ -601,6 +637,8 @@ export class CartridgeRuntime {
           bars1d: ctx.bars1d || {},
           positions: Object.entries(book.positions).map(([symbol, pos]) => ({symbol, ...pos, strategyId: cart.id})),
           equityUsd: book.equityUsd,
+          costsIncluded:this.preview||!!book.costsIncluded,
+          fills:structuredClone(book.fills),specs:ctx.specs,localRisk:ctx.localRisk,
         });
         targets = Array.isArray(result) ? result : [];
         signals = targets.map((row) => ({symbol: row.symbol, targetContracts: row.targetContracts, reason: row.reason || ''}));
@@ -644,6 +682,15 @@ export class CartridgeRuntime {
     const effective = Number(allocation?.effectiveAllocationUsd ?? cart.allocationUsd) || 0;
     this.rebaseFlatBook(cart, Number.isFinite(own) ? own : effective);
     const liveBook = this.markBook(cart, ctx.quotes || {}, ctx.specs || {});
+    if(cart.mode==='live'&&book.fills.some(f=>f.mode==='paper'))throw Error('模拟账本不能用于实盘，请单独建立策略');
+    const live=cart.mode==='live'&&this.getEngineMode()==='live';
+    if(ctx.generation!=null&&ctx.generation!==this.generation)return;
+    if(!this.canExecute()||cart.mode==='live'&&!live){
+      this.runtime.set(cart.id,this.runtimeView(cart,book,{status:'paused',allocation,signals:prepared.signals}));
+      return;
+    }
+    const builtin=!cart.entry&&['trend-1d','stat-arb'].includes(cart.kind);
+    if((live||this.preview)&&builtin&&liveBook.drawdownPct<cart.risk.maxDrawdownPct)prepared.targets=sizeBuiltins(cart,ctx,liveBook,effective);
     const capped = applyRiskCaps({
       cartridge: cart,
       targets: prepared.targets,
@@ -652,6 +699,9 @@ export class CartridgeRuntime {
       specs: ctx.specs || {},
       allocationUsd: effective,
     });
+    if(capped.flatten){
+      capped.targets=Object.keys(book.positions).map(symbol=>({symbol,targetContracts:0,reason:'达到回撤上限'}));
+    }
     const guarded = capped.flatten
       ? {targets: capped.targets, skippedMinNotional: []}
       : applyMinNotionalGuard({
@@ -661,25 +711,91 @@ export class CartridgeRuntime {
         riskCapUsd: capped.budgetUsd,
       });
 
-    const live = cart.mode === 'live' && this.getEngineMode() === 'live';
-    const fills = [];
-    // Built-in funding-arb live execution stays on the v1 engine to preserve existing positions.
-    const skipBuiltinLive = cart.kind === 'funding-arb' && !cart.entry;
-    if (cart.entry || cart.kind === 'custom') {
-      for (const target of guarded.targets) {
-        const fill = live && !skipBuiltinLive
-          ? await this.liveFill(cart, target, ctx.quotes || {}, ctx.specs || {})
-          : this.paperFill(cart, target, ctx.quotes || {}, ctx.specs || {});
-        if (fill) fills.push(fill);
+    const fills=[];
+    if(live&&cart.kind!=='funding-arb'){
+      if([...this.books.values()].some(b=>b.review||b.pending||b.batch))throw Error('存在未核实的成交或订单组');
+      const client=this.liveClient();
+      const changes=[];
+      for(const t of guarded.targets){
+        const s=t.symbol,prev=Number(book.positions[s]?.qty||0),spec=ctx.specs[s];
+        const qty=roundDown(t.targetContracts,spec);
+        if(qty===0&&t.targetContracts!==0)throw Error('目标数量不足');
+        if(prev*qty<0&&cart.kind==='stat-arb')throw Error('配对需先清仓');
+        t.targetContracts=prev*qty<0?0:qty;
+        const change=Math.abs(t.targetContracts-prev);
+        if(change<1e-10)continue;
+        if(!validSize(change,spec)||(!client?.transport?.fixture&&!fresh(ctx.quotes[s])))throw Error('盘口或下单量无效 '+s);
+        if((this.localOwners()[s]||[]).some(id=>id!==cart.id))throw Error('同合约归属冲突 '+s);
+        if(!prev&&this.protection.blocked(s))throw Error('已有同合约仓位 '+s);
+        changes.push(t);
       }
-    } else if (live && cart.kind !== 'funding-arb') {
-      for (const target of guarded.targets) {
-        const fill = await this.liveFill(cart, target, ctx.quotes || {}, ctx.specs || {});
-        if (fill) fills.push(fill);
+      if(guarded.skippedMinNotional.length)throw Error('低于下单量，整组未提交');
+      if(!changes.length)return this.recordIdle(cart,book,prepared,allocation);
+      if(!client?.ready())throw Error('缺少交易连接');
+      if(client.exchange){
+        const open=await client.exchange.privateGetTradeOrdersPending({instType:'SWAP'});
+        if(String(open?.code)!=='0'||!Array.isArray(open.data)||open.data.length>=100||
+           open.data.some(row=>changes.some(t=>t.symbol===row.instId)))throw Error('未完成挂单检查，请核对');
+      }
+      // Confirm the exchange quantity before sending any member of a batch.
+      const exchange=await client.fetchSwapPositions();
+      if(!Array.isArray(exchange))throw Error('交易所持仓未核对');
+      for(const t of changes){
+        const held=exchange.filter(x=>x.instId===t.symbol&&Number(x.pos)!==0);
+        const actual=Number(held[0]?.pos??0),local=Number(book.positions[t.symbol]?.qty||0);
+        if(held.length>1||!Number.isFinite(actual)||held.some(x=>x.posSide&&x.posSide!=='net')||
+           Math.abs(actual-local)>1e-8)throw Error('持仓归属或数量不一致 '+t.symbol);
+      }
+      if(!this.canExecute()||ctx.generation!=null&&ctx.generation!==this.generation)return;
+      if(changes.length>1){
+        book.batch={symbols:changes.map(t=>t.symbol),at:Date.now()};
+        this.persistBook(cart.id);
+      }
+      try{
+        for(const t of changes){
+          if(!this.canExecute()||ctx.generation!=null&&ctx.generation!==this.generation)throw Error('已暂停，请核对未完成的订单组');
+          const fill=await this.liveFill(cart,t,ctx.quotes,ctx.specs);
+          if(!fill||fill.blocked)throw Error('委托被阻止，请核对订单组');
+          fills.push(fill);
+        }
+        delete book.batch;this.persistBook(cart.id);
+      }catch(e){
+        if(book.batch)book.review='订单组未完成，核对两边仓位 '+book.batch.symbols.join(',');
+        this.persistBook(cart.id);this.onReview(e.message);throw e;
+      }
+    }else if(!live&&(cart.entry||cart.kind==='custom'||this.preview&&builtin)){
+      if(this.preview&&guarded.targets.some(t=>!fresh(ctx.quotes[t.symbol],ctx.nowMs)))throw Error('等待有效盘口');
+      if(this.preview&&builtin&&book.fundingWarning&&!capped.flatten)throw Error(book.fundingWarning);
+      for(const t of guarded.targets){
+        if(!ctx.quotes?.[t.symbol]||!ctx.specs?.[t.symbol])continue;
+        const old=Number(book.positions[t.symbol]?.qty||0);
+        if(book.fundingWarning&&Math.abs(t.targetContracts)>Math.abs(old))continue;
+        if(cart.id==='v3-btc-eth'){
+          const expected=t.symbol==='BTC-USDT-SWAP'?0.01:t.symbol==='ETH-USDT-SWAP'?0.1:0;
+          const spec=ctx.specs[t.symbol];
+          if(!expected||spec.ctVal*(spec.ctMult??1)!==expected||Number(spec.minSz)!==0.01||Number(spec.lotSz)!==0.01)
+            throw Error('合约规格已变动，请更新策略');
+          t.targetContracts=roundDown(t.targetContracts,spec);
+        }
+        if(ctx.quotes[t.symbol].ts!=null&&!fresh(ctx.quotes[t.symbol],ctx.nowMs))continue;
+        if(!this.canExecute()||ctx.generation!=null&&ctx.generation!==this.generation)break;
+        if(this.preview)t.targetContracts=roundDown(t.targetContracts,ctx.specs[t.symbol]);
+        const fill=this.paperFill(cart,t,ctx.quotes,ctx.specs);
+        if(fill)fills.push(fill);
       }
     }
 
     const marked = this.markBook(cart, ctx.quotes || {}, ctx.specs || {});
+    if(cart.id==='v3-btc-eth'&&!live){
+      book.maxDd=Math.max(book.maxDd||0,book.drawdownPct||0);
+      const series=book.series??=[];
+      if(!series.length||ctx.nowMs-series.at(-1).tsMs>=60000||fills.length){
+        series.push({tsMs:ctx.nowMs,time:Math.floor(ctx.nowMs/1000),equity:book.equityUsd,pnlUsd:book.netPnlUsd,
+          unrealized:book.unrealUsd,realized:book.realizedPnlUsd,fees:book.feesUsd||0,funding:book.fundingUsd||0});
+        if(series.length>3000)series.splice(0,series.length-3000);
+        this.persistBook(cart.id);
+      }
+    }
     this.runtime.set(cart.id, this.runtimeView(cart, marked, {
       status: capped.flatten ? 'halted' : (live ? 'live' : 'paper'),
       signals: prepared.signals,
@@ -689,6 +805,11 @@ export class CartridgeRuntime {
       skippedMinNotional: guarded.skippedMinNotional,
     }));
     return this.runtime.get(cart.id);
+  }
+
+  recordIdle(cart,book,prepared,allocation){
+    const view=this.runtimeView(cart,book,{status:'live',signals:prepared.signals,allocation,lastEvalAt:Date.now()});
+    this.runtime.set(cart.id,view);return view;
   }
 
   async evaluateCartridge(cart, ctx) {
@@ -728,7 +849,10 @@ export class CartridgeRuntime {
       grossUsd: Number(book.grossUsd) || 0,
       fills: (book.fills || []).slice(-50),
       lastEvalAt: extra.lastEvalAt || null,
-      lastError: extra.lastError || null,
+      lastError: extra.lastError||book.review||book.fundingWarning||null,
+      pendingOrder: book.pending?.body?.clOrdId??null,
+      feesUsd: book.feesUsd||0,
+      fundingUsd: book.fundingUsd||0,
       protection: {
         nativeSlActive: !!protection.nativeSlActive,
         lastReconcileAt: protection.lastReconcileAt,
@@ -761,6 +885,7 @@ export class CartridgeRuntime {
   }
 
   hotApply(cartridge) {
+    this.generation++;
     if (!cartridge) return;
     const book = this.ensureBook(cartridge);
     const configured = cartridge.allocationMode === 'percent'
@@ -776,10 +901,62 @@ export class CartridgeRuntime {
     }
   }
 
+  async accruePaper(cart,ctx){
+    if(!this.fundingHistory||cart.mode!=='paper'||(!cart.entry&&!this.preview)||cart.kind==='funding-arb')return;
+    const book=this.ensureBook(cart),hour=3600000;
+    const end=Math.floor((ctx.nowMs-60000)/hour)*hour;
+    if((book.fundingThrough||0)>=end)return;
+    const symbols=new Set(Object.keys(book.positions));
+    for(const f of book.fills)if(f.ts>(book.fundingThrough??0)&&f.mode==='paper')symbols.add(f.symbol);
+    if(!symbols.size){book.fundingThrough=end;return}
+    const lines=[];
+    for(const symbol of symbols){
+      const pos=book.positions[symbol]||{qty:0};
+      const q=ctx.quotes[symbol],spec=ctx.specs[symbol];
+      if(!fresh(q,ctx.nowMs)||!(spec?.ctVal>0))throw Error('等待新盘口后计算模拟资金费');
+      const history=await this.fundingHistory(symbol);
+      const fills=book.fills.filter(f=>f.symbol===symbol);
+      if(!fills.length||!Object.keys(history).length)throw Error('缺少资金费或持仓历史');
+      const earliest=Number(fills[0].ts);
+      const start=Math.max(book.fundingThrough??earliest,earliest);
+      if(cart.id==='v3-btc-eth'||this.preview&&['BTC-USDT-SWAP','ETH-USDT-SWAP'].includes(symbol)){
+        for(let ft=Math.floor(start/(8*hour))*8*hour+8*hour;ft<=end;ft+=8*hour)
+          if(!Object.hasOwn(history,ft))throw Error('等待交易所公布模拟结算记录');
+      }
+      if(start<Math.min(...Object.keys(history).map(Number))-8*hour)throw Error('模拟资金费超出可核对历史');
+      for(const [t,r] of Object.entries(history)){
+        const ft=Number(t);
+        if(ft<=start||ft>end)continue;
+        const atSettlement=Number(pos.qty)-fills.filter(f=>f.ts>=ft).reduce((n,f)=>n+f.qty,0);
+        const px=ctx.bars4h?.[symbol]?.find(row=>row[0]===ft)?.[1]??(q.ask+q.bid)/2;
+        const usd=-atSettlement*spec.ctVal*(spec.ctMult??1)*px*Number(r);
+        if(!Number.isFinite(usd))throw Error('资金费记录异常');
+        if(atSettlement)lines.push({symbol,ft,rate:Number(r),px,atSettlement,usd});
+      }
+    }
+    const sum=lines.reduce((n,r)=>n+r.usd,0);
+    book.fundingUsd=(book.fundingUsd||0)+sum;
+    book.realizedPnlUsd+=sum;
+    book.fundingLog=[...(book.fundingLog||[]),...lines].slice(-500);
+    book.fundingThrough=end;this.persistBook(cart.id);
+  }
+
+  async flattenPaper(id){
+    const cart=this.manager.get(id),b=this.books.get(id);
+    if(!this.preview||this.getEngineMode()!=='paper'||cart.mode!=='paper'||this.evaluating)throw Error('请等待本轮模拟完成');
+    const {quotes,specs}=this.getMarket(),symbols=Object.keys(b.positions);
+    if(symbols.some(s=>!specs[s]||!fresh(quotes[s])))throw Error('缺少新鲜盘口，未平仓');
+    this.generation++;
+    for(const symbol of symbols)this.paperFill(cart,{symbol,targetContracts:0,reason:'用户模拟平仓'},quotes,specs);
+    this.markBook(cart,quotes,specs);this.persistBook(id);
+    this.manager.update(id,{enabled:false});
+  }
   async evaluateAll(now = nowMs()) {
     const market = this.getMarket() || {};
     const ctx = {
+      generation:this.generation,
       nowMs: now,
+      localRisk:market.risk||{},
       quotes: market.quotes || {},
       bars4h: market.bars4h || {},
       bars1d: market.bars1d || {},
@@ -790,11 +967,22 @@ export class CartridgeRuntime {
     const prepared = new Map();
     for (const cart of this.manager.list()) {
       this.ensureBook(cart);
+      if(cart.enabled&&this.canExecute()){
+        try{await this.accruePaper(cart,ctx);this.ensureBook(cart).fundingWarning=null}
+        catch(e){this.ensureBook(cart).fundingWarning=e.message}
+      }
       prepared.set(cart.id, await this.prepareCartridge(cart, ctx));
     }
     const allocated = this.computeAllocator(prepared);
     for (const cart of this.manager.list()) {
-      await this.executeCartridge(prepared.get(cart.id), allocated.byId[cart.id], ctx);
+      const item=prepared.get(cart.id);
+      if(!item||JSON.stringify(cart)!==JSON.stringify(item.cart))continue;
+      try{await this.executeCartridge(item,allocated.byId[cart.id],ctx)}
+      catch(e){
+        const book=this.ensureBook(cart);
+        this.runtime.set(cart.id,this.runtimeView(cart,book,{status:'error',lastError:e.message,signals:item.signals}));
+        if(book.pending||book.batch||book.review)this.onReview(e.message);
+      }
     }
     return this.listWithRuntime();
   }
@@ -820,48 +1008,52 @@ export class CartridgeRuntime {
   }
 
   async reconcile(reason = 'manual') {
-    const client = this.liveClient();
-    if (client) this.protection.setClient(client);
+    if(this.getEngineMode()!=='live')return {ok:true,skipped:true,reason};
+    if(this.reconciling||this.submitting)throw Error('策略正在执行或对账，请稍后重试');
+    this.generation++;this.reconciling=true;
+    try{return await this.performReconcile(reason)}finally{this.reconciling=false}
+  }
+  async performReconcile(reason){
+    this.lastReconcile={ok:false,reason};
+    const client=this.liveClient();
+    if(!client?.ready())throw Error('账户未就绪');
+    this.protection.setClient(client);
+    await this.checkPending();
     const liveNeeded = this.getEngineMode() === 'live' || this.manager.list().some((c) => c.mode === 'live' && c.risk?.nativeStopLoss !== false);
     if (!liveNeeded && !client?.ready()) {
       return {ok: true, skipped: true, reason};
     }
     const market = this.getMarket() || {};
     const local = {...this.localLivePositions()};
+    for(const row of this.getV1Positions()||[]){
+      for(const [s,p] of Object.entries(localPositionsFromLedger([row]))){
+        if(local[s]||!Number.isFinite(p.qty)||!p.qty)throw Error('现货对冲仓位归属冲突 '+s);
+        local[s]=p;
+      }
+    }
+    if(Object.values(this.localOwners()).some(ids=>ids.length>1))throw Error('持仓归属冲突');
     const result = await this.protection.reconcile({
-      localPositions: local,
+      localPositions: local,ownedOnly:true,
       specs: market.specs || {},
       defaultEmergencyStopPct: 0.08,
     });
-    // Adopt exchange truth into matching live cartridge books without opening duplicates.
-    for (const [instId, adopted] of Object.entries(result.adoptedPositions || {})) {
-      for (const cart of this.manager.list()) {
-        if (cart.mode !== 'live') continue;
-        const book = this.ensureBook(cart);
-        if (book.positions[instId] || cart.kind !== 'funding-arb') {
-          if (book.positions[instId] || Object.keys(book.positions).length === 0) {
-            book.positions[instId] = {
-              qty: adopted.qty,
-              avg: adopted.avg,
-              dir: adopted.dir,
-              reconciledFromExchange: true,
-            };
-            this.persistBook(cart.id);
-            break;
-          }
-        }
+    // Do not assign an unknown exchange position to the first empty strategy.
+    const owners=this.localOwners();
+    for(const a of result.actions||[]){
+      if(!['CLEAR_GHOST_LOCAL','SYNC_QTY_MISMATCH'].includes(a.type))continue;
+      if(local[a.instId]?.sleeve==='V1')throw Error('现货对冲仓位待核对 '+a.instId);
+      for(const id of owners[a.instId]||[]){
+        const b=this.books.get(id);
+        b.review='持仓差异待核对 '+a.instId;
+        this.persistBook(id);
       }
     }
-    for (const action of result.actions || []) {
-      if (action.type === 'CLEAR_GHOST_LOCAL') {
-        for (const book of this.books.values()) {
-          if (book.positions?.[action.instId]) {
-            delete book.positions[action.instId];
-          }
-        }
-      }
+    if([...this.books.values()].some(b=>b.review||b.pending||b.batch)){
+      this.onReview('存在未完成订单或持仓差异，请人工核对');
+      throw Error('持仓待核对');
     }
-    this.lastReconcile = {reason, at: Date.now(), repairedCount: result.repairedCount || 0};
+    if(Object.values(owners).some(ids=>ids.length>1))throw Error('多张磁带持有相同合约，禁止自动分配');
+    this.lastReconcile = {ok:true,reason, at: Date.now(), repairedCount: result.repairedCount || 0};
     return result;
   }
 
@@ -900,6 +1092,7 @@ export class CartridgeRuntime {
   }
 
   async stop() {
+    this.generation++;
     this.stopped = true;
     const until = Date.now() + 5000;
     while ((this.looping || this.evaluating) && Date.now() < until) {

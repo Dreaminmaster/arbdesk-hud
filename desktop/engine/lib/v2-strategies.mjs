@@ -427,7 +427,7 @@ export function execute(book, sleeve, sym, target, specs, quotes, reason, tsMs, 
 // Sleeve C: 4H 6-pair OLS Stat-Arb (exact mirror of run_paper.py::sleeve_c_slice)
 // =====================================================================
 export function sleeveCSlice(cst, book, c4Close, specs, eqInput, cfg = C_CFG) {
-  const eq = Math.max(eqInput, 100.0);
+  const eq = Math.max(eqInput, 0.0);
   let changed = false;
   const events = [];
   const info = {};
@@ -528,7 +528,7 @@ export function sleeveCSlice(cst, book, c4Close, specs, eqInput, cfg = C_CFG) {
 // Sleeve B: Half-Risk 1D Vol-Targeted Trend (exact mirror of run_paper.py::sleeve_b_slice)
 // =====================================================================
 export function sleeveBSlice(bst, book, d1, specs, eqInput, cfg = B_CFG) {
-  const eq = Math.max(eqInput, 100.0);
+  const eq = Math.max(eqInput, 0.0);
   const perSymVolBudget = cfg.target_port_vol / Math.sqrt(cfg.n_eff);
   const { direction, extreme } = bst;
   const events = [];

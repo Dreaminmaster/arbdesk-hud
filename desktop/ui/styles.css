@@ -614,3 +614,21 @@ input:focus, select:focus, textarea:focus { border-color: #3d7eff; }
 .bar-w-98 { width: 98%; }
 .bar-w-99 { width: 99%; }
 .bar-w-100 { width: 100%; }
+
+[hidden] {display:none!important}
+.risk-caption,.risk-cap {color:var(--green);letter-spacing:.08em;font-size:11px}
+.risk-lead,.risk-top {display:flex;align-items:center;justify-content:space-between}
+.risk-lead {padding:16px 8px 8px}
+.risk-lead h2 {font-size:21px;margin:5px 0 0}
+.risk-grid {display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.risk-tile,.risk-help,.risk-box {padding:18px}
+.risk-tile {border-top:2px solid #23ad8b}
+.risk-tile strong {font-size:15px}
+.risk-forecast {font:600 28px var(--mono);margin:16px 0 9px}
+.risk-forecast small,.risk-compare,.risk-help p,.risk-msg {font:12px/1.7 var(--font);color:#a7b5c5}
+.risk-msg {font-size:11px;white-space:normal;overflow-wrap:anywhere}
+.risk-box {margin-top:12px;overflow:auto}
+.risk-box h3,.risk-help h3 {margin:0 0 10px;font-size:14px}
+.risk-box table {width:100%;text-align:left;table-layout:auto}
+.risk-box :is(th,td) {height:31px;text-align:left;padding:4px 8px}
+.risk-help p {margin:4px 0}

@@ -58,6 +58,10 @@ function onePair(b,s,qty,c,now,types) {
     closeNow:sub(unwind[1].cost,unwind[0].cost)};
   return types.flatMap(type=>{
     if(type==='funding'&&funding<=0)return [];
+    if(type==='funding'&&c.fundingPolicy){
+      const apr=funding/notional*(365*24/c.hours)*100;
+      if(!Number.isFinite(apr)||apr<c.fundingPolicy.minAprPct)return [];
+    }
     const closeAssumed=type==='funding'?parts.closeNow:mul(notional,c.exitBps/ROUND);
     // Only enter convergence trades when convergence itself contributes positively.
     if(type!=='funding'&&entry<=closeAssumed)return [];
@@ -81,9 +85,15 @@ export function evaluatePair(b,s,c,now=Date.now(),quantityLimit=Infinity){
   const identity=matchAsset(b,s,c);
   if(identity.conflict)return [];
   const best=new Map();
-  for(const qty of pairSize(b,s,c,commonStep(b.step,s.step),quantityLimit)){
-    const rows=onePair(b,s,qty,c,now,types);
-    for(const row of rows)if(better(row,best.get(row.type),c))best.set(row.type,row);
+  const policies=[];
+  const regular=c.fundingPolicy?types.filter(t=>t!=='funding'):types;
+  if(regular.length)policies.push([regular,c]);
+  const p=c.fundingPolicy;
+  if(p?.enabled&&types.includes('funding')&&p.size>0&&p.hours>0&&b.kind==='spot'&&s.kind==='swap'&&b.venue==='okx'&&s.venue==='okx')
+    policies.push([['funding'],{...c,size:Math.min(c.size,p.size),hours:p.hours}]);
+  for(const [allowed,cfg] of policies)for(const qty of pairSize(b,s,cfg,commonStep(b.step,s.step),quantityLimit)){
+    const rows=onePair(b,s,qty,cfg,now,allowed);
+    for(const row of rows)if(better(row,best.get(row.type),cfg))best.set(row.type,row);
   }
   return [...best.values()].map(r=>({...r,identity,tradable:r.tradable&&identity.ok}));
 }

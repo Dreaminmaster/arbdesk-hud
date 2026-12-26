@@ -459,7 +459,7 @@ export class CartridgeManager {
       cart.entry = `./${scriptName}`;
       cart.kind = cart.kind === 'funding-arb' || cart.kind === 'stat-arb' || cart.kind === 'trend-1d' ? cart.kind : 'custom';
       const scriptPath = resolveScriptPath(this.dir, cart.entry);
-      if (existsSync(scriptPath) && !overwrite && existsSync(dest)) fail('策略脚本已存在，如需覆盖请设置 overwrite: true');
+      if (existsSync(scriptPath) && !overwrite) fail('策略脚本已存在，如需覆盖请设置 overwrite: true');
       atomicWriteFile(scriptPath, scriptBody.endsWith('\n') ? scriptBody : scriptBody + '\n');
     }
     cart.builtin = false;

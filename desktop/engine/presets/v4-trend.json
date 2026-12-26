@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "cartridge": {
+    "schemaVersion": 1,
+    "id": "v4-trend",
+    "name": "BTC / ETH · 日线突破",
+    "version": "4.0.0",
+    "kind": "custom",
+    "builtin": false,
+    "entry": "./v4-trend.mjs",
+    "description": "仅模拟 · 20 日突破，10 日通道或 3 ATR 离场。单卡上限 54 USDT。使用规则决定仓位。",
+    "enabled": true,
+    "mode": "paper",
+    "allocationMode": "fixed",
+    "allocationUsd": 54,
+    "allocationPct": 0,
+    "risk": {
+      "maxLeverage": 1,
+      "stopLossPct": 5,
+      "maxDrawdownPct": 15,
+      "nativeStopLoss": false
+    },
+    "params": {
+      "targetVolPct": 12.5
+    },
+    "paramSchema": [
+      {
+        "key": "targetVolPct",
+        "label": "目标年化波动率 %",
+        "type": "number",
+        "min": 1,
+        "max": 30,
+        "step": 0.5
+      }
+    ]
+  },
+  "scriptFilename": "v4-trend.mjs",
+  "script": "const USE_MODEL=false;\nconst DAY=86400000;\nconst symbols=['BTC-USDT-SWAP','ETH-USDT-SWAP'];\nfunction valid(rows,day){\n return Array.isArray(rows)&&rows.length>=22&&rows.at(-1)[0]===day&&rows.slice(-22).every(([t,o,h,l,c],i)=>\n  t===day-(21-i)*DAY&&[o,h,l,c].every(Number.isFinite)&&l>0&&h>=Math.max(o,c)&&l<=Math.min(o,c));\n}\nfunction direction(a){\n const c=a.at(-1)[4],w=a.slice(-21,-1);\n return c>Math.max(...w.map(r=>r[2]))?1:c<Math.min(...w.map(r=>r[3]))?-1:0;\n}\nfunction vol(a){\n const x=a.slice(-21).map(r=>r[4]),y=x.slice(1).map((c,i)=>Math.log(c/x[i])),m=y.reduce((a,b)=>a+b,0)/20;\n return Math.max(0.25,Math.sqrt(y.reduce((s,v)=>s+(v-m)**2,0)/19*365));\n}\nfunction exitSignal(a,dir,entry){\n const prior=a.slice(-11,-1),close=a.at(-1)[4],last=a.slice(-15);\n const atr=last.slice(1).reduce((z,r,i)=>z+Math.max(r[2]-r[3],Math.abs(r[2]-last[i][4]),Math.abs(r[3]-last[i][4])),0)/14;\n const extreme=Math.max(...a.filter(r=>r[0]>=entry).map(r=>r[4]*dir));\n const channel=Math.min(...prior.map(r=>dir===1?r[3]:-r[2]));\n return close*dir<Math.max(extreme-3*atr,channel);\n}\n// After a stop or skipped position, wait until the shadow trend has ended.\nfunction waiting(a,prior){\n if(!prior||prior.qty===0||prior.reason!=='价格止损')return false;\n const original=-Math.sign(prior.qty);\n for(let k=22;k<=a.length;k++)if(a[k-1][0]>prior.ts&&exitSignal(a.slice(0,k),original,prior.ts))return false;\n return true;\n}\nexport function decide(ctx,fills){\n const cart=ctx.cartridge,now=ctx.nowMs,day=Math.floor(now/DAY)*DAY;\n if(cart?.mode!=='paper'||cart.kind!=='custom')throw Error('此策略仅支持原始 ID 的模拟模式，拒绝实盘');\n if(!Number.isFinite(now)||!Array.isArray(ctx.positions))throw Error('缺失时间或持仓');\n const positions=new Map(ctx.positions.map(p=>[p.symbol,p]));\n if(positions.size!==ctx.positions.length||ctx.positions.some(p=>!symbols.includes(p.symbol)||!Number.isFinite(p.qty)||!(p.avg>0)))throw Error('模拟持仓异常');\n const rows=[],fresh=s=>{const q=ctx.quotes[s];return q&&q.bid>0&&q.ask>=q.bid&&Number.isFinite(q.ask)&&Number.isFinite(q.ts)&&now-q.ts<=45000&&q.ts<=now+5000};\n \n const budget=Math.min(54,+cart.allocationUsd,+ctx.equityUsd);\n const ready=symbols.every(s=>fresh(s)&&valid(ctx.bars1d[s],day));\n for(const s of symbols){\n  if(!fresh(s))continue;\n  const q=ctx.quotes[s],a=ctx.bars1d[s],p=positions.get(s),list=fills.filter(f=>f.symbol===s),last=list.at(-1);\n  const target=(qty,reason)=>rows.push({symbol:s,targetContracts:qty,reason});\n  if(p){\n   const dir=Math.sign(p.qty),mark=dir>0?q.bid:q.ask;\n   if(dir*(mark/p.avg-1)<=-cart.risk.stopLossPct/100+1e-12){target(0,'价格止损');continue}\n   if(!Number.isFinite(budget)||budget<=0){target(0,'预算不足');continue}\n   if(!valid(a,day))continue;\n   const entry=last?Math.floor(last.ts/DAY)*DAY:0;\n   if(!last||day-entry>=99*DAY){target(0,'持仓历史不足，模拟退出');continue}\n   if(entry<a[0][0])continue;\n   if(day>entry&&exitSignal(a,dir,entry)){target(0,'10 日通道或 3 ATR 退出');continue}\n   target(p.qty,'维持模拟持仓');continue;\n  }\n  if(!ready||!(budget>0)||!Number.isFinite(budget)||now-day>3600000||last?.ts>=day||fills.length>=500)continue;\n  if(waiting(a,last))continue;\n  const dir=direction(a);if(!dir)continue;\n  const mid=(q.bid+q.ask)/2;\n  if((q.ask-q.bid)/mid>0.0005||Math.abs(mid/a.at(-1)[4]-1)>0.01)continue;\n  const spec=ctx.specs[s];\n  if(!spec||spec.state!=='live'||spec.ctValCcy!==s.split('-')[0])continue;\n  const mult=spec.ctVal*spec.ctMult,lot=spec.lotSz;\n  if(!(mult>0&&lot>0&&spec.minSz>0))continue;\n  const risk=ctx.localRisk?.[s];\n  const cut=USE_MODEL&&risk?.show&&risk.knn>1.5*risk.base;\n  const weight=Math.min(0.35,cart.params.targetVolPct/100/Math.sqrt(6)/vol(a));\n  const qty=Math.floor(budget*weight*(cut ? 0.5 : 1)/(q.ask*mult*lot)+1e-10)*lot;\n  if(qty>=spec.minSz)target(dir*Number(qty.toFixed(10)),cut?'模型提示高波动，减半新仓':dir===1?'20 日向上突破':'20 日向下突破');\n }\n return rows;\n}\n\nexport async function evaluate(ctx){\n if(!Array.isArray(ctx.fills)||!ctx.costsIncluded||!ctx.specs)throw Error('请使用 V4 模拟引擎');\n return decide(ctx,ctx.fills);\n}\n"
+}
