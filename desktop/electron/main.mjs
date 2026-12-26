@@ -279,7 +279,7 @@ app.on('before-quit',(e)=>{
 let trader;
 const windows=new Map();
 const sessions=()=>Array.from(windows.values());
-const lib=name=>import(pathToFileURL(join(bundledEngineDir(),'lib',name+'.mjs')).href);
+const lib=name=>import(pathToFileURL(join(bundledEngineDir(),'lib',name)).href);
 function lights(){
   if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('orders:light',sessions().some(s=>s.b.env==='live'&&s.b.armed));
 }

@@ -39,7 +39,7 @@ jobs:
           hdiutil verify "$dmg"
           mount="$(mktemp -d)"
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
-          trap 'hdiutil detach "$mount"' EXIT
+          trap 'hdiutil detach "$mount" || (sleep 3 && hdiutil detach "$mount")' EXIT
           app="$(find "$mount" -maxdepth 1 -name '*.app' -print -quit)"
           test -n "$app"
           codesign --verify --deep --strict "$app"

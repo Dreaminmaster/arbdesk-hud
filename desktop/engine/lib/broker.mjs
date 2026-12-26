@@ -44,6 +44,7 @@ export class Broker {
         const plugin=this.library.get('strategy',d.plan),venue=d.venue||'okx';
         const profile=this.library.get('venue',venue),model=this.library.get('model',d.model||plugin.model);
         const version=fingerprint(plugin,model,profile);
+        check(!d.selection||fingerprint(...d.selection)===version,'模块已在其他窗口修改，请重新打开管理面板并核对');
         check(['demo','live'].includes(d.env)&&Number.isFinite(d.limit)&&d.limit>0&&d.limit<=plugin.allocationUsd,'预算超过磁带上限或环境无效');
         d={...d,venue,gateway:profile.port?profile:null};
         const api=this.make(d),cfg=one(await api('account/config'));

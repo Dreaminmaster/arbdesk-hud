@@ -29,6 +29,7 @@ async function call(action){
   if(action==='connect'){
     for(const k of ['venue','model','env','plan','key','secret','phrase'])d[k]=$(k).value;
     d.limit=Number($('limit').value);
+    d.selection=[d.plan,d.model,d.venue].map(id=>items.find(x=>x.id===id));
     for(const k of ['key','secret','phrase'])$(k).value='';
   }
   try{const x=await window.broker.call(action,d);if(serial===request)render(x)}
