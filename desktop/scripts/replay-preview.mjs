@@ -1,6 +1,7 @@
 // Usage: node scripts/replay-preview.mjs /path/to/ArbStudy
 // Reuses the shipped cartridges, runtime allocation, price stop and fill accounting.
 // Inputs: [openTime,open,high,low,close,optionalFundingRate,optionalFundingMark].
+import {decide} from '../engine/lib/trade-signal.mjs';
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -28,13 +29,14 @@ for(const src of ['data','okx']){
       for(const c of manager.list())manager.update(c.id,{enabled:c.id===id});
       const cart=manager.get(id);
       manager.list=()=>[cart];
+      if(process.argv.includes('--trade'))manager.loadEvaluate=async()=>ctx=>decide({...ctx,symbols:S},ctx.fills,id==='v5-adaptive');
       const rt=new CartridgeRuntime({dataDir:dir,preview:true,manager,
         getAccountEquity:()=>Math.max(0,Math.min(54,54+(book.netPnlUsd||0)))});
       const book=rt.books.get(id);
       rt.persistBook=()=>{};
       let now=from,dd=0,quotes={},bars1d={},risk={},cutDays=0,fees=0;
       Date.now=()=>now;
-      const closed=[],open={};
+      const closed=[],open={},byYear={};
       const fill=rt.paperFill.bind(rt);
       rt.paperFill=(c,t,q,sp)=>{
         const f=fill(c,t,q,sp);
@@ -71,6 +73,8 @@ for(const src of ['data','okx']){
           }
         }
         mark();
+        const year=new Date(t).getUTCFullYear();
+        byYear[year]=book.netPnlUsd;
         const tick=async()=>{
           const v=await rt.evaluateCartridge(cart,{nowMs:now,quotes,bars1d,specs,localRisk:risk});
           assert.ok(!v.lastError,v.lastError);mark();
@@ -91,10 +95,13 @@ for(const src of ['data','okx']){
       quotes=map(s=>quote(b[s].at(-1)[4]));
       for(const s of Object.keys(open))rt.paperFill(cart,{symbol:s,targetContracts:0,reason:'period end'},quotes,specs);
       mark();
+      byYear[new Date(now-1).getUTCFullYear()]=book.netPnlUsd;
+      let prev=0;
+      for(const year of Object.keys(byYear)){const net=byYear[year];byYear[year]=+(net-prev).toFixed(3);prev=net}
       closed.sort((a,b)=>b-a);
       const sum=xs=>xs.reduce((x,y)=>x+y,0);
       assert.ok(Math.abs(sum(closed)-book.netPnlUsd)<1e-7);
-      console.log(JSON.stringify({src,id,bp,n:closed.length,net:book.netPnlUsd,dd,withoutTop3:sum(closed.slice(3)),fees,funding:book.fundingUsd,cutDays,cuts:book.fills.filter(f=>f.reason.includes('减半')).length}));
+      console.log(JSON.stringify({src,id,bp,byYear,n:closed.length,net:book.netPnlUsd,dd,withoutTop3:sum(closed.slice(3)),fees,funding:book.fundingUsd,cutDays,cuts:book.fills.filter(f=>f.reason.includes('减半')).length}));
     }finally{Date.now=original;rmSync(dir,{recursive:true,force:true})}
   }
 }

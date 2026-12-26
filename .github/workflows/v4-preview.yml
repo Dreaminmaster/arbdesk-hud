@@ -1,4 +1,4 @@
-name: ArbDesk V4 Mac preview
+name: ArbDesk Trade Mac RC
 on:
   push:
     branches: [preview/arbdesk-v4-mac]
@@ -34,8 +34,8 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          mv ArbDesk-arm64.dmg ArbDesk-4.0.0-preview-arm64.dmg
-          dmg=ArbDesk-4.0.0-preview-arm64.dmg
+          mv ArbDesk-arm64.dmg ArbDesk-4.1.0-trade-arm64.dmg
+          dmg=ArbDesk-4.1.0-trade-arm64.dmg
           hdiutil verify "$dmg"
           mount="$(mktemp -d)"
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
@@ -46,12 +46,19 @@ jobs:
           bin="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
           lipo "$app/Contents/MacOS/$bin" -verify_arch arm64
           ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/$bin" ../scripts/preview-check.mjs "$app/Contents/Resources"
-          shasum -a 256 "$dmg" > SHA256SUMS.txt
+          test -f "$app/Contents/Resources/app.asar"
+          python3 - "$app/Contents/MacOS/$bin" <<'PY'
+          import subprocess,sys
+          r=subprocess.run([sys.argv[1],'--trade-smoke'],capture_output=True,text=True,timeout=75)
+          print(r.stdout[-800:],r.stderr[-800:])
+          assert r.returncode==0 and 'TRADE_WINDOW_OK' in r.stdout
+          PY
+          shasum -a 256 "$dmg" | tee SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ArbDesk-4.0.0-preview-arm64
+          name: ArbDesk-4.1.0-trade-arm64
           path: |
-            desktop/dist/ArbDesk-4.0.0-preview-arm64.dmg
+            desktop/dist/ArbDesk-4.1.0-trade-arm64.dmg
             desktop/dist/SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0

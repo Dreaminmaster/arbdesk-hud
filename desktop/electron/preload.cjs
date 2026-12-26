@@ -15,3 +15,4 @@ contextBridge.exposeInMainWorld('arbdesk',{
   pickStrategyFile:()=>ipcRenderer.invoke('arbdesk:pick-strategy-file'),
   exportStrategyFile:(payload)=>ipcRenderer.invoke('arbdesk:export-strategy-file',payload),
 });
+contextBridge.exposeInMainWorld('tradeWindow',{open:()=>ipcRenderer.invoke('orders:open')});

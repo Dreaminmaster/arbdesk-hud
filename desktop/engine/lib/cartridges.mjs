@@ -564,6 +564,13 @@ export class CartridgeManager {
     if (!cartridge?.entry) return null;
     const scriptPath = resolveScriptPath(this.dir, cartridge.entry);
     if (!scriptPath || !existsSync(scriptPath)) fail('找不到策略脚本: ' + cartridge.entry);
+    if(process.env.ARBDESK_TRADE_BUILD==='1'){
+      const script=readFileSync(scriptPath,'utf8').trim();
+      if(!['v4-trend','v5-adaptive'].some(id=>script===JSON.parse(readFileSync(new URL('../presets/'+id+'.json',import.meta.url),'utf8')).script.trim()))
+        fail('交易版仅可执行随附的两种脚本，其他脚本请在独立模拟版中测试');
+      const mod=await import('data:text/javascript;base64,'+Buffer.from(script).toString('base64'));
+      return mod.evaluate;
+    }
     const st = statSync(scriptPath);
     const cached = this.moduleCache.get(cartridge.id);
     if (cached && cached.mtimeMs === st.mtimeMs && cached.path === scriptPath) return cached.evaluate;

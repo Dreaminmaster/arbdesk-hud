@@ -307,7 +307,7 @@ function renderHeader() {
   const running = !!snap?.running;
   const link = snap?.link;
   $("run-line").textContent = !snap?.ready ? "连接中" : link === "down" || link === "recovering" ? "重连中" : (running ? "运行中" : "已暂停");
-  $("btn-run").textContent = running ? "暂停" : "恢复";
+  $("btn-run").textContent = running ? "暂停模拟" : "恢复模拟";
   const kpis = deskMetrics?.deskKpis
     ? deskMetrics.deskKpis(snap, meta)
     : {
@@ -1980,3 +1980,8 @@ setInterval(() => { refreshState().catch(() => {}); }, 1500);
 setInterval(() => { refreshPnl().catch(() => {}); }, 5000);
 setInterval(() => { refreshCandles().catch(() => {}); }, 15000);
 setInterval(() => { $("clock-line").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false }); }, 1000);
+
+if(window.tradeWindow){
+  $('trade-open').hidden=false;
+  $('trade-open').onclick=()=>window.tradeWindow.open().catch(()=>alert('交易窗口启动失败，请检查安装包'));
+}

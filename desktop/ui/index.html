@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="arbdesk-session" content="__SESSION__" />
     <meta name="color-scheme" content="dark" />
-    <title>ArbDesk Preview · 模拟</title>
+    <title>ArbDesk Trade · 模拟</title>
     <link rel="icon" href="/mark.svg" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
@@ -17,9 +17,10 @@
           <div class="brand-name">ArbDesk 4</div>
         </div>
         <nav class="nav-tabs">
-          <button class="nav-item active" data-view="desk" type="button">交易工作台</button>
+          <button class="nav-item active" data-view="desk" type="button">模拟工作台</button>
           <button class="nav-item" data-view="strategy" type="button">策略磁带</button>
           <button class="nav-item" data-view="risk" type="button">本地 AI</button>
+          <button hidden id="trade-open" class="btn" type="button" style="color:#ffb16a">OKX 实盘 / 模拟</button>
           <button hidden class="nav-item" data-view="accounts" type="button">账户与配置</button>
         </nav>
         <div class="status-cluster">
@@ -32,7 +33,7 @@
         <div class="controls">
           <button id="btn-run" class="btn primary" type="button">启动</button>
           <button hidden id="btn-live" class="btn" type="button">实盘</button>
-          <button id="btn-kill" class="btn danger" type="button" title="保留已有模拟仓位">停止新委托</button>
+          <button id="btn-kill" class="btn danger" type="button" title="保留已有模拟仓位">暂停模拟</button>
         </div>
       </header>
 

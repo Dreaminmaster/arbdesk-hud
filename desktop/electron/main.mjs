@@ -2,7 +2,7 @@ import {app,BrowserWindow,ipcMain,safeStorage,shell,dialog,powerMonitor} from 'e
 import {spawn} from 'node:child_process';
 import {existsSync,mkdirSync,readFileSync,writeFileSync,unlinkSync,statSync,renameSync} from 'node:fs';
 import {basename,dirname,join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {homedir} from 'node:os';
 import {
   bundledEngineDir as bundledEngineDirFromRoot,
@@ -16,7 +16,7 @@ import {
 const __dirname=dirname(fileURLToPath(import.meta.url));
 
 function dataDir(){
-  return join(app.getPath('appData'),'ArbDesk Preview');
+  return join(app.getPath('appData'),'ArbDesk Trade');
 }
 
 function resourceRoot(){
@@ -66,7 +66,7 @@ async function startEngine(){
     uiDir:uiDir(),
     port:'0',
     execPath:process.execPath,
-    baseEnv:{...process.env,ARBDESK_PREVIEW:'1',ARBDESK_LEGACY_DIR:join(app.getPath('appData'),'ArbDesk'),ARBDESK_PAPER_LAB:'0',
+    baseEnv:{...process.env,ARBDESK_PREVIEW:'1',ARBDESK_TRADE_BUILD:'1',ARBDESK_LEGACY_DIR:join(app.getPath('appData'),'ArbDesk'),ARBDESK_PAPER_LAB:'0',
       TELEMETRY_WRITE_TOKEN:'',TELEMETRY_URL:'',ARBDESK_PORT:'0'},
   });
   if(launch.defaultNode){
@@ -113,7 +113,7 @@ function createWindow(){
     minWidth:1180,
     minHeight:760,
     backgroundColor:'#0b0e11',
-    title:'ArbDesk Preview · 仅模拟',
+    title:'ArbDesk Trade · 模拟工作台',
     autoHideMenuBar:true,
     titleBarStyle:process.platform==='darwin'?'hiddenInset':'default',
     trafficLightPosition:{x:14,y:16},
@@ -225,7 +225,7 @@ ipcMain.handle('arbdesk:save-credentials',async()=>{throw Error('预览版不接
 ipcMain.handle('arbdesk:load-credentials',async()=>null);
 ipcMain.handle('arbdesk:clear-credentials',async()=>({ok:true}));
 
-app.setName('ArbDesk Preview');
+app.setName('ArbDesk Trade');
 mkdirSync(dataDir(),{recursive:true});
 app.setPath('userData',dataDir());
 if(!app.requestSingleInstanceLock())app.exit(0);
@@ -234,9 +234,17 @@ app.whenReady().then(async()=>{
     await startEngine();
 
     createWindow();
+    if(process.argv.includes('--trade-smoke')){
+      await openOrders({sender:mainWindow.webContents});
+      const ok=await trader.webContents.executeJavaScript("window.broker.call('status').then(s=>!s.armed&&!s.uid&&document.getElementById('env').value==='demo')");
+      if(!ok)throw Error('Trade IPC check failed');
+      console.log('TRADE_WINDOW_OK');
+      app.quit();return;
+    }
     powerMonitor.on('resume',()=>{void recoverEngine()});
     powerMonitor.on('unlock-screen',()=>{void recoverEngine()});
   }catch(e){
+    if(process.argv.includes('--trade-smoke')){console.error(e);app.exit(1);return}
     dialog.showErrorBox('ArbDesk 启动失败',String(e.message||e));
     app.quit();
   }
@@ -256,3 +264,36 @@ app.on('before-quit',(e)=>{
     stopEngine().finally(()=>app.exit(0));
   }
 });
+
+let trader,broker;
+function stopTrading(why){
+  broker?.pause(why);
+}
+async function openOrders(event){
+  if(event.sender!==mainWindow?.webContents)return;
+  if(trader){trader.show();trader.focus();return}
+  const {Broker}=await import(pathToFileURL(join(bundledEngineDir(),'lib/broker.mjs')).href);
+  if(trader)return;
+  broker??=new Broker(dataDir());
+  trader=new BrowserWindow({width:1060,height:920,minWidth:900,minHeight:650,backgroundColor:'#0c1016',
+    webPreferences:{preload:join(__dirname,'trader.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,devTools:false}});
+  trader.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+  trader.webContents.on('will-navigate',e=>e.preventDefault());
+  trader.webContents.on('render-process-gone',()=>stopTrading('交易窗口异常，已暂停'));
+  trader.webContents.on('did-start-loading',()=>stopTrading('交易窗口重新载入，自动委托暂停'));
+  trader.on('closed',()=>{stopTrading('交易窗口关闭，已暂停');trader=null;if(!broker.busy)broker=null});
+  await trader.loadFile(join(__dirname,'trader.html'));
+}
+ipcMain.handle('orders:open',openOrders);
+ipcMain.handle('orders:control',async(event,action,d)=>{
+  if(!broker||event.sender!==trader?.webContents||event.senderFrame!==trader.webContents.mainFrame)throw Error('窗口无效');
+  if(action==='disconnect'){
+    if(!broker.busy&&!broker.armed)broker=new broker.constructor(dataDir());
+    return broker.status();
+  }
+  if(!['status','arm','connect','refresh','pause','close','ack'].includes(action))throw Error('未知操作');
+  return broker.run(action,d);
+});
+setInterval(()=>{if(trader&&broker?.armed&&!broker.busy)void broker.run('refresh')},20000).unref();
+app.whenReady().then(()=>powerMonitor.on('suspend',()=>stopTrading('电脑休眠，已暂停。请重新核对')));
+app.on('before-quit',()=>stopTrading('退出应用'));
